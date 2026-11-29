@@ -38,4 +38,9 @@ for path in files:
         for b in fights[:3]) or "-"))
     for w in replay.warnings:
         print("  note:", w)
+print("Race start checks:")
+import test_start
+if not test_start.run():
+    print("Race start checks FAILED.")
+    sys.exit(1)
 print("Self-test finished.")
