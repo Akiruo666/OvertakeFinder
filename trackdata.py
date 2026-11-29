@@ -140,10 +140,17 @@ def _segment(line, i, j, x, z):
     return s, side * math.sqrt(d2), d2
 
 
-def track_car(line, positions, step=1, reach_m=None):
+def track_car(line, positions, step=1, reach_m=None, start_frame=None):
     """Follow one car along the line. `step` > 1 samples every step-th frame
     (faster) and interpolates the frames in between. `reach_m` is the furthest
-    a car can move between two consecutive samples (default: from `step`)."""
+    a car can move between two consecutive samples (default: from `step`).
+
+    `start_frame` is the moment the race starts (see analysis.race_start_frame).
+    A car within GRID_ZONE_M before the line at that moment stands on the grid
+    and gets a progress just below 0, whatever it did before: in online replays
+    a car often appears in the pits first and is then teleported to the grid,
+    which must not count as a lap. Without `start_frame` the grid rule is
+    applied to the first frame (a recording that starts during the race)."""
     n_frames = len(positions)
     frames = list(range(0, n_frames, step))
     if frames[-1] != n_frames - 1:
@@ -209,10 +216,15 @@ def track_car(line, positions, step=1, reach_m=None):
         out_s.append(s_unw)
         out_l.append(lateral)
 
-    if closed and out_s and prev_within is not None:
-        first_within = out_s[0]
-        if first_within > length - GRID_ZONE_M:      # on the grid, behind the line
-            out_s = [v - length for v in out_s]
+    if closed and out_s:
+        k0 = 0
+        if start_frame is not None:
+            k0 = next((k for k, f in enumerate(frames) if f >= start_frame), len(frames) - 1)
+        within = out_s[k0] % length
+        wanted = within - length if within > length - GRID_ZONE_M else within  # grid: behind the line
+        shift = round((wanted - out_s[k0]) / length) * length
+        if shift:
+            out_s = [v + shift for v in out_s]
 
     if step == 1:
         return CarTrack(out_s, out_l)

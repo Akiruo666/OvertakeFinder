@@ -89,10 +89,12 @@ For each replay the program searches `content/tracks/<track>` (all subfolders, e
 
 Tracks without an AI line, a damaged line, a track that is not installed, or no game folder: the program falls back to the distance driven (estimated gaps) and says why.
 
+**Race start.** Laps and distances count from the moment the race starts: the first moment at least half of the field drives after standing still. A car within 250 m before the line at that moment stands on the grid (distance just below 0), whatever it did before. In online replays cars often appear in the pits first and are then placed on the grid; that move does not count as a lap. A replay that starts during the race (the field already drives) uses the first frame instead.
+
 ## Notes
 
 - The replay format is reverse engineered; only format version 16 has been verified against real files.
-- `python selftest.py` tries to read every `.acreplay` in the folder without opening a window.
+- `python selftest.py` tries to read every `.acreplay` in the folder without opening a window, and runs the race start checks (`test_start.py`).
 
 ## Saving a new replay
 

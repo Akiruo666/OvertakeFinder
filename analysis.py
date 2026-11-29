@@ -48,28 +48,55 @@ def driven_distance(positions):
     return out
 
 
-def grid_offsets(replay):
+# Race start: the first moment at least this share of the field drives.
+START_SHARE = 0.5
+MOVING_M = 0.3            # metres in 10 frames (~3.6 km/h at 30 ms per frame)
+
+
+def race_start_frame(replay, driven=None):
+    """Frame where the race starts: the field stood still (on the grid, or in the
+    pits before being placed on it) and at least START_SHARE of the cars now
+    drive. None when the recording starts with the field already driving (a
+    replay that starts during the race) or nothing ever moves.
+
+    `driven` = {car index: driven_distance list}, to avoid working it out twice."""
+    n = replay.frame_count
+    cars = [c for c in replay.cars if c.has_positions]
+    if n < 12 or not cars:
+        return None
+    if driven is None:
+        driven = {c.index: driven_distance(c.positions[:n]) for c in cars}
+    need = max(1, math.ceil(START_SHARE * len(cars)))
+    for f in range(5, n - 5, 3):
+        moving = sum(1 for c in cars if driven[c.index][f + 5] - driven[c.index][f - 5] > MOVING_M)
+        if moving >= need:
+            return None if f == 5 else f
+    return None
+
+
+def grid_offsets(replay, start_frame=None):
     """How far behind the front-most car each car starts (metres, <= 0).
 
     The start is assumed to be a straight, so the offset is the distance from
-    each car's first position to the front-most one projected onto the
-    direction the field first moves in.
+    each car's position at the start (`start_frame`, else the first frame) to
+    the front-most one, projected onto the direction the field first moves in.
     """
     n = replay.frame_count
+    f0 = start_frame or 0
     cars = [c for c in replay.cars if c.has_positions]
     if not cars:
         return [0.0] * len(replay.cars)
     direction = (0.0, 0.0)
-    for f in range(1, n):
-        dx = sum(c.positions[f][0] - c.positions[0][0] for c in cars)
-        dz = sum(c.positions[f][2] - c.positions[0][2] for c in cars)
+    for f in range(f0 + 1, n):
+        dx = sum(c.positions[f][0] - c.positions[f0][0] for c in cars)
+        dz = sum(c.positions[f][2] - c.positions[f0][2] for c in cars)
         if math.hypot(dx, dz) > 10 * len(cars):
             norm = math.hypot(dx, dz)
             direction = (dx / norm, dz / norm)
             break
     if direction == (0.0, 0.0):
         return [0.0] * len(replay.cars)
-    along = {c.index: c.positions[0][0] * direction[0] + c.positions[0][2] * direction[1]
+    along = {c.index: c.positions[f0][0] * direction[0] + c.positions[f0][2] * direction[1]
              for c in cars}
     front = max(along.values())
     return [along[c.index] - front if c.index in along else 0.0 for c in replay.cars]
@@ -162,23 +189,29 @@ class RaceModel:
         self.lap_cap = self.race_laps if (self.race_laps and all_counted) else 0
         self.lateral = [None] * len(replay.cars)
         self.progress = []
+        driven = {c.index: driven_distance(c.positions[:self.frames]) for c in replay.cars if c.has_positions}
+        self.start_frame = race_start_frame(replay, driven)
         if line is not None:
             step = 1 if len(self.active) * self.frames <= 300_000 else 3
             for car in replay.cars:
                 if not car.has_positions:
                     self.progress.append(None)
                     continue
-                track = trackdata.track_car(line, car.positions[:self.frames], step)
+                track = trackdata.track_car(line, car.positions[:self.frames], step,
+                                            start_frame=self.start_frame)
                 self.progress.append(track.progress)
                 self.lateral[car.index] = track.lateral
         else:
-            offsets = grid_offsets(replay)
+            offsets = grid_offsets(replay, self.start_frame)
+            f0 = self.start_frame or 0
             for car, off in zip(replay.cars, offsets):
                 if not car.has_positions:
                     self.progress.append(None)
                     continue
-                dist = driven_distance(car.positions[:self.frames])
-                self.progress.append([d + off for d in dist])
+                # distance driven counted from the start (driving in the pits before it is not a lap)
+                dist = driven[car.index]
+                base = dist[f0]
+                self.progress.append([d - base + off for d in dist])
 
     def time_s(self, frame):
         return self.replay.time_s(frame)
