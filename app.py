@@ -12,6 +12,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import acreplay
+import actions
+import actiontab
 import analysis
 import battles
 import battletab
@@ -89,7 +91,7 @@ def default_replay_dir():
 
 
 class App(tk.Tk, battletab.BattlesTab):
-    TAB_NAMES = ("race", "overtakes", "battles", "save")
+    TAB_NAMES = ("race", "overtakes", "battles", "stunts", "collisions", "save")
     LEGACY_TABS = {0: "race", 1: "overtakes", 2: "save"}     # saved tab number before Battles
 
     def __init__(self):
@@ -142,14 +144,18 @@ class App(tk.Tk, battletab.BattlesTab):
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill="both", expand=True, padx=8, pady=(0, 4))
         race_tab, over_tab, save_tab = ttk.Frame(self.notebook), ttk.Frame(self.notebook), ttk.Frame(self.notebook)
-        battle_tab = ttk.Frame(self.notebook)
+        battle_tab, stunt_tab, coll_tab = ttk.Frame(self.notebook), ttk.Frame(self.notebook), ttk.Frame(self.notebook)
         self.notebook.add(race_tab, text="  Race  ")
         self.notebook.add(over_tab, text="  Overtakes  ")
         self.notebook.add(battle_tab, text="  Battles  ")
+        self.notebook.add(stunt_tab, text="  Stunts  ")
+        self.notebook.add(coll_tab, text="  Collisions  ")
         self.notebook.add(save_tab, text="  Save  ")
         self._build_race(race_tab, cfg)
         self._build_overtakes(over_tab, cfg)
         self._build_battles(battle_tab, cfg)
+        self.stunts_tab = actiontab.ActionTab(self, stunt_tab, cfg, self._stunt_spec())
+        self.collisions_tab = actiontab.ActionTab(self, coll_tab, cfg, self._collision_spec())
         self._build_save(save_tab)
         self.notebook.bind("<<NotebookTabChanged>>", lambda e: self._on_tab_changed())
 
@@ -254,6 +260,18 @@ class App(tk.Tk, battletab.BattlesTab):
         ttk.Button(row1, text="Tick all shown", command=lambda: self.tick_shown(True)).pack(side="left", padx=(14, 0))
         ttk.Button(row1, text="Untick all shown", command=lambda: self.tick_shown(False)).pack(side="left", padx=6)
 
+        rowf = ttk.Frame(parent)
+        rowf.pack(fill="x", pady=(0, 2))
+        ttk.Label(rowf, text="Show overtakes with the note:").pack(side="left")
+        hidden = cfg.get("overtake_hidden_notes")
+        hidden = set(hidden) if isinstance(hidden, list) else set()
+        self.note_vars = {}
+        for key, label in self.NOTE_FILTERS:
+            var = tk.BooleanVar(value=key not in hidden)
+            ttk.Checkbutton(rowf, text=label, variable=var, command=self._on_note_filter).pack(side="left", padx=(8, 0))
+            self.note_vars[key] = var
+        ttk.Label(rowf, text="(untick all to see only clean overtakes)", foreground="#666666").pack(side="left", padx=10)
+
         row2 = ttk.Frame(parent)
         row2.pack(fill="x", pady=(0, 4))
         ttk.Label(row2, text="Default clip:  before").pack(side="left")
@@ -291,10 +309,12 @@ class App(tk.Tk, battletab.BattlesTab):
         self.sel_after = self._slider_box(self.clip_panel, "After", "after")
         ttk.Button(self.clip_panel, text="Reset to default", command=self.reset_selected_clips).pack(side="left", padx=10)
         self.clip_panel_shown = False
-        ocols = ("tick", "time", "lap", "who", "passed", "before", "after", "notes")
-        self.ov_tree = scrolled_tree(left, columns=ocols, show="headings", height=10, selectmode="extended")
+        ocols = ("tick", "time", "lap", "who", "passed", "dv", "score", "before", "after", "notes")
+        self.ov_tree = scrolled_tree(left, horizontal=True, columns=ocols, show="headings", height=10,
+                                     selectmode="extended")
         for key, text, width in (("tick", "Use", 45), ("time", "Replay time", 90), ("lap", "Lap", 45),
-                                 ("who", "Overtaker", 170), ("passed", "Passed", 170),
+                                 ("who", "Overtaker", 150), ("passed", "Passed", 150),
+                                 ("dv", "Speed diff.", 80), ("score", "Score", 50),
                                  ("before", "Before (s)", 70), ("after", "After (s)", 70),
                                  ("notes", "Notes", 230)):
             self.ov_tree.heading(key, text=text)
@@ -444,8 +464,10 @@ class App(tk.Tk, battletab.BattlesTab):
         cars = self.replay.cars
         total = 0.0
         items = self.battle_clip_items()
+        extra = self.stunts_tab.clip_items() + self.collisions_tab.clip_items()
         for n, (a, b) in enumerate(spans, start=1):
             parts = ["Battle: " + d["label"] for d in items if a <= d["first"] and d["last"] <= b]
+            parts += [d["label"][0].upper() + d["label"][1:] for d in extra if a <= d["first"] and d["last"] <= b]
             inside = [o for i, o in enumerate(self.overtakes) if i in self.ticked and a <= o.frame <= b]
             parts += ["%s > %s (%s)" % (cars[o.overtaker].driver, cars[o.passed].driver,
                                         analysis.fmt_clock(o.time_s)) for o in inside]
@@ -455,12 +477,13 @@ class App(tk.Tk, battletab.BattlesTab):
             tree.insert("", "end", values=(n, analysis.fmt_clock(a * step), analysis.fmt_clock(b * step),
                                            "%.0f s" % length, what))
         if spans:
-            self.save_summary.set("%d clip(s) from %d ticked overtake(s) and %d ticked battle(s)/phase(s), "
-                                  "%s in total." % (len(spans), len(self.ticked), len(items),
-                                                    analysis.fmt_clock(total)))
+            self.save_summary.set("%d clip(s) from %d ticked overtake(s), %d battle(s)/phase(s), %d stunt(s) "
+                                  "and %d collision(s), %s in total." % (
+                                      len(spans), len(self.ticked), len(items), len(self.stunts_tab.clip_items()),
+                                      len(self.collisions_tab.clip_items()), analysis.fmt_clock(total)))
         else:
-            self.save_summary.set("Nothing ticked yet: tick overtakes in the Overtakes tab or battles in "
-                                  "the Battles tab (column 'Use').")
+            self.save_summary.set("Nothing ticked yet: tick overtakes, battles, stunts or collisions in "
+                                  "their tabs (column 'Use').")
 
     def _current_tab(self):
         try:
@@ -474,6 +497,9 @@ class App(tk.Tk, battletab.BattlesTab):
             self.after(80, self._place_sashes)
         if self._current_tab() == "battles" and not self._battle_sash_set:
             self.after(80, self._place_battle_sash)
+        if self._current_tab() in ("stunts", "collisions"):
+            tab = self.stunts_tab if self._current_tab() == "stunts" else self.collisions_tab
+            self.after(80, tab.place_sash)
 
     def _place_chart_sash(self):
         try:
@@ -521,6 +547,69 @@ class App(tk.Tk, battletab.BattlesTab):
         save_config(geometry=self.geometry(), tab_name=self._current_tab(), **extra)
         self.destroy()
 
+    # ------------------------------------------------------- stunts, collisions
+    def _stunt_spec(self):
+        def values(a):
+            if a.kind == actions.KIND_JUMP:
+                info = "%.1f s in the air, %s, %.1f m high" % (
+                    a.info["air_s"], self._length_text(a.info["distance_m"]), a.info["height_m"])
+            elif a.kind == actions.KIND_TWO:
+                info = "%s wheels up, leaning %d\u00b0" % (a.info["side"], a.info["tilt_deg"])
+            else:
+                info = "leaning up to %d\u00b0" % a.info["tilt_deg"]
+            return ("%.1f s" % a.duration_s, self._speed_text(a.info.get("speed_kmh"), signed=False), info)
+
+        def detail(a, _app):
+            if a.kind == actions.KIND_JUMP:
+                return "Landing: %.1f m/s down%s." % (-a.info["landing_ms"],
+                                                      " (hard)" if "hard landing" in a.flags else "")
+            return ""
+        return {"name": "stunts", "title": "Stunt", "kinds": actions.STUNT_KINDS,
+                "columns": (("dur", "Duration", 70), ("speed", "Speed", 80), ("info", "What", 260)),
+                "values": values, "detail": detail,
+                "note": "Jump: all four wheels in the air for 0.2 s or more. Two wheels: both wheels of one side in "
+                        "the air for 0.5 s or more while the car leans over 15\u00b0 or more. On its side: leaning "
+                        "over 70\u00b0 or more for 0.5 s; on its roof: over 135\u00b0."}
+
+    def _collision_spec(self):
+        def values(a):
+            return (a.info.get("hit", "-"), self._speed_text(a.info["speed_loss_kmh"], signed=False),
+                    a.info["damage"] or "-")
+
+        def detail(a, _app):
+            return "Speed before: %s, lost %s, damage +%d%s." % (
+                self._speed_text(a.info["speed_kmh"], signed=False),
+                self._speed_text(a.info["speed_loss_kmh"], signed=False), a.info["damage"],
+                (", the other car is at the %s of %s" % (a.info["hit"], self.replay.cars[a.cars[0]].driver))
+                if "hit" in a.info else "")
+        return {"name": "collisions", "title": "Collision", "kinds": actions.COLLISION_KINDS,
+                "columns": (("hit", "Other car at", 85), ("loss", "Speed lost", 85), ("damage", "Damage", 65)),
+                "values": values, "detail": detail,
+                "note": "A collision: the damage of a car rises, or it loses speed suddenly (30 km/h in 0.2 s). "
+                        "Another car within 6 m makes it car vs car. The score counts the speed lost, the damage and "
+                        "what followed (off track, on its side or roof, stopped). Without damage on the server only "
+                        "sudden speed losses are found."}
+
+    def _speed_text(self, kmh, signed=True):
+        if kmh is None:
+            return "-"
+        unit = analysis.UNIT_NAMES[self.units][2]
+        return ("%+.0f %s" if signed else "%.0f %s") % (analysis.speed_value(kmh, self.units), unit)
+
+    def _length_text(self, metres):
+        unit = analysis.UNIT_NAMES[self.units][0]
+        return "%.0f %s" % (analysis.short_length(metres, self.units), unit)
+
+    def all_clip_items(self):
+        """Clips of the ticked battles, stunts and collisions (overtakes are separate)."""
+        return self.battle_clip_items() + self.stunts_tab.clip_items() + self.collisions_tab.clip_items()
+
+    def rescore_overtakes(self):
+        """Overtake scores and the "start" note depend on the battle measurement and settings."""
+        if self.model and self.battle_result:
+            overtakes.score_overtakes(self.model, self.overtakes, self.battle_result.gaps,
+                                      self.battle_result.start_end)
+
     # --------------------------------------------------------------- units
     def _apply_unit_headings(self):
         short, long_, speed = analysis.UNIT_NAMES[self.units]
@@ -538,6 +627,9 @@ class App(tk.Tk, battletab.BattlesTab):
         self._apply_unit_headings()
         if self.model:
             self.fill_drivers()
+            self.fill_overtakes()
+            self.stunts_tab.fill()
+            self.collisions_tab.fill()
             self.set_frame(self.frame)
             self.chart.draw()
 
@@ -635,7 +727,7 @@ class App(tk.Tk, battletab.BattlesTab):
         if not self.model:
             return []
         spans = clips.clip_ranges(self.model, self.overtakes, self.ticked, self.clip_span)
-        spans += [(d["first"], d["last"]) for d in self.battle_clip_items()]
+        spans += [(d["first"], d["last"]) for d in self.all_clip_items()]
         return clips.merge(spans)
 
     def _on_default_changed(self):
@@ -718,7 +810,7 @@ class App(tk.Tk, battletab.BattlesTab):
     def _write_focus_plan(self, target, spans, seconds, focus):
         gaps = self.battle_result.gaps if self.battle_result else None
         switches = focusplan.build(self.model, self.overtakes, self.ticked, spans, focus,
-                                   self.battle_clip_items(), gaps)
+                                   self.all_clip_items(), gaps)
         doc = focusplan.document(self.model, target, switches, seconds, focus, spans)
         try:
             sidecar = focusplan.save(doc, target)
@@ -772,7 +864,18 @@ class App(tk.Tk, battletab.BattlesTab):
 
     TICK_ON, TICK_OFF = "\u2611", "\u2610"
 
+    # (key, checkbox label): an overtake with one of these notes is hidden when its box is off
+    NOTE_FILTERS = (("lapping", "Lapping"), ("overtaker_off", "Overtaker off track"),
+                    ("passed_off", "Passed car off track"), ("contact", "Contact"), ("start", "Start"))
+
+    def _on_note_filter(self):
+        save_config(overtake_hidden_notes=[k for k, v in self.note_vars.items() if not v.get()])
+        self.fill_overtakes()
+
     def _overtake_visible(self, o):
+        for key, var in self.note_vars.items():
+            if getattr(o, key, False) and not var.get():
+                return False
         pick = self.driver_var.get()
         if pick == self.ALL_DRIVERS:
             return True
@@ -796,6 +899,7 @@ class App(tk.Tk, battletab.BattlesTab):
                 self.TICK_ON if i in self.ticked else self.TICK_OFF,
                 analysis.fmt_clock(o.time_s), "-" if o.lap is None else o.lap,
                 cars[o.overtaker].driver, cars[o.passed].driver,
+                self._speed_text(o.speed_diff_kmh), "-" if o.score is None else "%.0f" % o.score,
                 self._clip_text(i, 0), self._clip_text(i, 1),
                 ", ".join(o.flags) if o.flags else ""))
         self._update_tick_count()
@@ -924,9 +1028,17 @@ class App(tk.Tk, battletab.BattlesTab):
             roadmap, self.road_note = analysis.choose_roadmap(replay, self.game_folder)
             self._loading(name, "following the cars along the track")
             model = analysis.RaceModel(replay, line, roadmap)
+            self._loading(name, "checking who went off the track")
+            offs = actions.off_track_frames(model)
+            self._loading(name, "finding stunts")
+            stunts = actions.find_stunts(model)
+            self._loading(name, "finding collisions")
+            collisions = actions.find_collisions(model, stunts, offs)
+            contacts = actions.contact_frames_by_car(collisions)
             self._loading(name, "calculating overtakes")
-            found = overtakes.find_overtakes(model)
-            measured = battles.measure(model, found, lambda text, f: self._loading(name, "calculating battles: " + text.lower(), f))
+            found = overtakes.find_overtakes(model, contacts=contacts, offs=offs)
+            measured = battles.measure(model, found, lambda text, f: self._loading(name, "calculating battles: " + text.lower(), f),
+                                       contacts=contacts, offs=offs)
         except acreplay.ReplayError as exc:
             self.path_var.set("No replay loaded")
             self._offer_report(path, exc)
@@ -969,6 +1081,8 @@ class App(tk.Tk, battletab.BattlesTab):
         self.map.set_model(model, roadmap)
         self._loading(name, "calculating battles: finding the battles")
         self.battles_loaded(measured)
+        self.stunts_tab.load(stunts)
+        self.collisions_tab.load(collisions)
         self.fill_drivers()
         self.fill_overtakes()
         self.scale.configure(to=replay.frame_count - 1)
@@ -1065,6 +1179,8 @@ class App(tk.Tk, battletab.BattlesTab):
         self.map.highlight = (o.overtaker, o.passed) if o else ()
         self.map.draw_cars()
         self.update_battle_map()
+        self.stunts_tab.update_map()
+        self.collisions_tab.update_map()
 
 
 App._scrolled_tree = staticmethod(scrolled_tree)

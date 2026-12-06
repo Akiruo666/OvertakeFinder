@@ -661,7 +661,7 @@ class Measurement:
     notes: list
 
 
-def measure(model, found_overtakes=None, progress=None):
+def measure(model, found_overtakes=None, progress=None, contacts=None, offs=None):
     """The slow part. `progress(text, fraction or None)` tells what is being done."""
     replay = model.replay
 
@@ -682,12 +682,17 @@ def measure(model, found_overtakes=None, progress=None):
     say("Measuring the gaps between the cars", 0.0)
     gaps, frames, cars = pair_gaps(model, SAMPLE, pit_check,
                                    lambda f: say("Measuring the gaps between the cars", f))
-    offs = {}
-    if roadmap is not None:
+    if offs is not None:
+        pass                              # worked out before (actions.off_track_frames)
+    elif roadmap is None:
+        offs = {}
+    else:
+        offs = {}
         for n, i in enumerate(model.active):
             say("Checking who went off the track", n / max(1, len(model.active)))
             offs[i] = surface.off_track_frames(roadmap, replay.cars[i], step=2)
-    contacts = {i: overtakes_mod.contact_frames(replay.cars[i]) for i in model.active}
+    if contacts is None:
+        contacts = {i: overtakes_mod.contact_frames(replay.cars[i]) for i in model.active}
     return Measurement(gaps, frames, cars, offs, contacts, found_overtakes, notes)
 
 

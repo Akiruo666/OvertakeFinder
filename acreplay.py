@@ -27,6 +27,7 @@ files in a slightly different layout can still be opened in a limited mode.
 """
 import math
 import re
+from array import array
 import struct
 from dataclasses import dataclass, field
 
@@ -36,6 +37,8 @@ SUPPORTED_VERSION = 16
 
 # Offsets inside the 256 byte CarFrame.
 OFF_POSITION = 0        # 3 x float32, metres (x, y = up, z)
+OFF_ROTATION = 12       # 3 x float16, radians: heading, then the two tilt angles
+OFF_WHEEL_LOAD = 204    # 4 x float16, newton: front left, front right, rear left, rear right
 OFF_VELOCITY = 164      # 3 x float16, m/s
 OFF_RPM = 170           # float16
 OFF_STEER = 212         # float16, degrees
@@ -47,6 +50,13 @@ OFF_TIRE_DIRT = 235     # 4 x uint8
 OFF_GAS = 244           # uint8
 OFF_BRAKE = 245         # uint8
 OFF_LAP = 246           # uint8, 0 = first lap
+OFF_DAMAGE = 239        # 5 x uint8 (0-255) damage values. Which side each one is, is not
+                        # certain (two of them are always equal in real files), so only
+                        # their sum is used.
+# Field offsets beyond the ones above follow the CarFrame of abchouhan/acreplay-parser
+# (shifted to match the gear/dirt/gas offsets that were checked on real files).
+
+WHEEL_AIR_N = 10.0      # a wheel with less load than this does not touch the ground
 
 
 class ReplayError(Exception):
@@ -78,6 +88,11 @@ class Car:
     gear: bytes = None
     tire_dirt: list = None      # highest dirt value of the four tyres per frame
     tire_dirt_min: list = None  # lowest of the four (> 0: all wheels off the tarmac)
+    wheels_air: bytes = None    # per frame: bit 0-3 set = front left, front right, rear left,
+                                # rear right wheel without load (in the air)
+    tilt_deg: bytes = None      # per frame: how far the car leans over (0 = upright, 90 = on
+                                # its side, 180 = on its roof), whole degrees
+    damage: object = None       # array('H') per frame: sum of the damage values (0 = none)
     has_positions: bool = True  # False if every position in the file is (0, 0, 0)
 
     @property
@@ -168,6 +183,18 @@ def _decode_frames(buf, base, stride, count):
     for vx, vy, vz in vel:
         s = 3.6 * math.sqrt(vx * vx + vy * vy + vz * vz)
         speed.append(s if s == s and s < 1500 else 0.0)
+    loads = struct.iter_unpack("<4e", _column(buf, base, stride, count, OFF_WHEEL_LOAD, 8))
+    air = bytearray(count)
+    for i, load in enumerate(loads):
+        air[i] = ((load[0] < WHEEL_AIR_N) | (load[1] < WHEEL_AIR_N) << 1 |
+                  (load[2] < WHEEL_AIR_N) << 2 | (load[3] < WHEEL_AIR_N) << 3)
+    tilt = bytearray(count)
+    for i, (_heading, a, b) in enumerate(struct.iter_unpack("<3e", _column(buf, base, stride, count,
+                                                                               OFF_ROTATION, 6))):
+        c = math.cos(a) * math.cos(b) if (a == a and b == b) else 1.0
+        tilt[i] = int(round(math.degrees(math.acos(max(-1.0, min(1.0, c))))))
+    dmg = _column(buf, base, stride, count, OFF_DAMAGE, 5)
+    damage = array("H", (sum(dmg[i:i + 5]) for i in range(0, len(dmg), 5)))
     dirt_raw = _column(buf, base, stride, count, OFF_TIRE_DIRT, 4)
     dirt = [max(dirt_raw[i:i + 4]) for i in range(0, len(dirt_raw), 4)]
     dirt_min = [min(dirt_raw[i:i + 4]) for i in range(0, len(dirt_raw), 4)]
@@ -181,6 +208,9 @@ def _decode_frames(buf, base, stride, count):
         gear=bytes(_column(buf, base, stride, count, OFF_GEAR, 1)),
         tire_dirt=dirt,
         tire_dirt_min=dirt_min,
+        wheels_air=bytes(air),
+        tilt_deg=bytes(tilt),
+        damage=damage,
     )
 
 

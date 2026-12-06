@@ -332,6 +332,8 @@ class BattlesTab:
                 for j, p in enumerate(b.phases):
                     self.battle_items[_key("p", b.cars, p.start, p.end)] = (i, j)
         self.battle_start_info.set(self._start_text())
+        if hasattr(self, "rescore_overtakes"):
+            self.rescore_overtakes()             # their score and "start" note follow these settings
         notes = list(self.battle_result.notes)
         self.battle_note.set("  ".join(notes) + ("  " if notes else "") +
                              "Gap = time gap (how long ago the car in front was where the car behind is now).")
@@ -397,6 +399,7 @@ class BattlesTab:
         self.battle_chart.show(None)
         self.fill_battles()
         if self.model:
+            self.fill_overtakes()               # their score and "start" note follow the new limits
             self.set_frame(self.frame)          # standings and maps follow the new limits
 
     def reset_battle_settings(self):
