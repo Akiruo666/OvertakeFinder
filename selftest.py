@@ -43,4 +43,9 @@ import test_start
 if not test_start.run():
     print("Race start checks FAILED.")
     sys.exit(1)
+print("Stunt and collision checks:")
+import test_actions
+if not test_actions.run():
+    print("Stunt and collision checks FAILED.")
+    sys.exit(1)
 print("Self-test finished.")

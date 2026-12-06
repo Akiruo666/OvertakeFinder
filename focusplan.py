@@ -46,9 +46,9 @@ def battle_events(model, item, target, gaps):
     cars = model.replay.cars
     step = model.replay.interval_ms / 1000.0
     first, last = item["first"], item["last"]
-    if not item["pairs"]:                       # the start: follow the leader
+    if not item["pairs"]:                       # the start, a stunt or a collision: one car
         car = item["cars"][0]
-        return [(first, car, "start, %s leads" % cars[car].driver)]
+        return [(first, car, item.get("note") or "start, %s leads" % cars[car].driver)]
     chase = target in (FOCUS_OVERTAKER, FOCUS_SAME)
     every = max(1, int(round(BATTLE_STEP_S / step)))
     out = []

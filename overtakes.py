@@ -45,7 +45,10 @@ class Overtake:
     overtaker_off: bool = False
     passed_off: bool = False
     contact: bool = False
+    start: bool = False          # during the start (before battles are searched)
     flags: list = field(default_factory=list)
+    speed_diff_kmh: float = None  # overtaker minus passed car, at the pass
+    score: float = None           # see score_overtakes
 
     @property
     def clean(self):
@@ -62,7 +65,10 @@ def _run(values, lo, hi, minimum):
     return False
 
 
-def find_overtakes(model, sample=3):
+def find_overtakes(model, sample=3, contacts=None, offs=None):
+    """Every overtake. `contacts` = {car: frames of collisions} (actions.py);
+    without it a sudden speed loss counts as contact. `offs` = {car: off-track
+    frames} when already worked out (actions.off_track_frames)."""
     replay = model.replay
     length = model.line.length if (model.line is not None and model.line.closed) else None
     active = model.active
@@ -100,10 +106,12 @@ def find_overtakes(model, sample=3):
                 state = new
                 last_cross = None
     found.sort()
-    offs = {}
-    if model.roadmap is not None:
-        offs = {i: surface.off_track_frames(model.roadmap, replay.cars[i], step=2) for i in active}
-    contacts = {i: contact_frames(replay.cars[i]) for i in active}
+    if offs is None:
+        offs = {}
+        if model.roadmap is not None:
+            offs = {i: surface.off_track_frames(model.roadmap, replay.cars[i], step=2) for i in active}
+    if contacts is None:
+        contacts = {i: contact_frames(replay.cars[i]) for i in active}
     out = []
     for f, over, under, q in found:
         f = min(f, n - 1)
@@ -118,7 +126,7 @@ def find_overtakes(model, sample=3):
             if dirt is not None and _run([v > 0 for v in dirt], lo, hi, OFF_FRAMES):
                 setattr(o, attr, True)
         for who in (over, under):
-            if any(lo <= c < hi for c in contacts[who]):
+            if any(lo <= c < hi for c in contacts.get(who, ())):
                 o.contact = True
         if o.lapping:
             o.flags.append("lapping")
@@ -127,7 +135,7 @@ def find_overtakes(model, sample=3):
         if o.passed_off:
             o.flags.append("passed car off track")
         if o.contact:
-            o.flags.append("contact (sudden speed loss)")
+            o.flags.append("contact")
         out.append(o)
     return out
 
@@ -150,3 +158,59 @@ def contact_frames(car):
         else:
             f += 1
     return out
+
+
+# ------------------------------------------------------------------ score
+NOTE_START = "start"
+SCORE_SIDE_S = 5.0        # side by side counted this long before and after the pass
+SCORE_BUILD_S = 10.0      # time close behind (within 1 s) counted before the pass
+COUNTER_S = 10.0          # passed back within this time: a counter attack
+BRAKE_HARD = 100          # brake pedal (0-255) that counts as hard braking
+
+
+def score_overtakes(model, found, gaps=None, start_end=None):
+    """Fill speed_diff_kmh, score and the "start" note of every overtake.
+
+    Score (fixed, the same for every replay):
+      4 per second side by side within 5 s of the pass
+      1.5 per second close behind (gap 1 s or less) in the 10 s before it
+      10 when both cars brake hard around the pass (a late braking move)
+      15 for a counter attack (the passed car gets back past within 10 s; both passes)
+      15 for a pass for the lead, 8 for a pass into the top 3
+      minus 15 for lapping, 10 per car off the track, 5 for contact
+    `gaps` (battles.PairGaps) is needed for side by side and close behind."""
+    replay = model.replay
+    dt = replay.interval_ms / 1000.0
+    n = model.frames
+    for o in found:
+        a, b, f = o.overtaker, o.passed, o.frame
+        sa, sb = replay.cars[a].speed_kmh, replay.cars[b].speed_kmh
+        o.speed_diff_kmh = (sa[f] - sb[f]) if (sa is not None and sb is not None) else None
+        was_start = o.start
+        o.start = start_end is not None and f < start_end
+        if o.start and not was_start:
+            o.flags.append(NOTE_START)
+        elif was_start and not o.start and NOTE_START in o.flags:
+            o.flags.remove(NOTE_START)
+        score = 0.0
+        if gaps is not None:
+            step = gaps.sample
+            side = sum(1 for g in range(max(0, f - int(SCORE_SIDE_S / dt)), min(n, f + int(SCORE_SIDE_S / dt)), step)
+                       if gaps.side(a, b, g))
+            close = 0
+            for g in range(max(0, f - int(SCORE_BUILD_S / dt)), f, step):
+                v = gaps.gap(a, b, g)
+                close += v is not None and abs(v) <= 1.0
+            score += 4 * side * step * dt + 1.5 * close * step * dt
+        ba, bb = replay.cars[a].brake, replay.cars[b].brake
+        if ba is not None and bb is not None:
+            lo, hi = max(0, f - int(1 / dt)), min(n, f + int(1 / dt))
+            if max(ba[lo:hi]) >= BRAKE_HARD and max(bb[lo:hi]) >= BRAKE_HARD:
+                score += 10
+        if any(p is not o and {p.overtaker, p.passed} == {a, b} and abs(p.frame - f) <= COUNTER_S / dt
+               for p in found):
+            score += 15
+        rank = model.order_at(min(n - 1, f + int(2 / dt))).index(a) + 1 if a in model.active else 99
+        score += 15 if rank == 1 else 8 if rank <= 3 else 0
+        score -= 15 * o.lapping + 10 * o.overtaker_off + 10 * o.passed_off + 5 * o.contact
+        o.score = max(0.0, score)
