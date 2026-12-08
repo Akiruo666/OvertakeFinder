@@ -5,12 +5,11 @@ or score, a tick and clip length per action, details, and a track map that
 zooms onto the car(s). Ticked actions become clips in the Save tab.
 """
 import tkinter as tk
-from tkinter import font as tkfont
 from tkinter import ttk
 
 import analysis
 import clips
-import mapview
+import mappanel
 
 TICK_ON, TICK_OFF = "☑", "☐"
 ALL_DRIVERS = "All drivers"
@@ -116,16 +115,12 @@ class ActionTab:
         self.tree.bind("<space>", self._on_space)
         self.paned.add(left, weight=5)
 
-        map_box = ttk.Labelframe(self.paned, text="Track map (wheel = zoom, drag = move, double-click = reset)",
-                                 padding=4)
-        canvas = tk.Canvas(map_box, background=mapview.GRASS, height=200, width=200, highlightthickness=0)
-        canvas.pack(fill="both", expand=True)
-        self.map = mapview.MapView(canvas, app.colors_list)
-        self.map.gap_lines = False
-        self.map.trail_s, self.map.ahead_s = 4, 2
-        self.paned.add(map_box, weight=4)
-        bold = tkfont.nametofont("TkDefaultFont").copy()
-        bold.configure(weight="bold")
+        self.map_panel = mappanel.MapPanel(
+            self.paned, app, cfg, self.name + "_map_", app.colors_list,
+            {"trail_s": 4, "ahead_s": 2, "zoom": cfg.get("map_zoom", "half"), "labels": app.map_panel.labels()},
+            on_change=lambda: app.model and self.update_map())
+        self.map = self.map_panel.map
+        self.paned.add(self.map_panel.box, weight=4)
 
     # ------------------------------------------------------------ layout
     def place_sash(self):
@@ -171,6 +166,9 @@ class ActionTab:
         self.driver_box.configure(values=[ALL_DRIVERS] + names)
         self.driver_var.set(ALL_DRIVERS)
         self.map.share_from(app.map)
+        if app.battle_result is not None:          # time gaps for the gap colours
+            self.map.gaps = app.battle_result.gaps
+            self.map.close_s = app.battle_settings.close_s
         self.fill()
 
     @staticmethod
@@ -371,7 +369,7 @@ class ActionTab:
         self._detail(a)
         frame = max(0, a.start - int(1.0 / (self.app.replay.interval_ms / 1000.0)))
         if len(sel) == 1:
-            self.map.zoom_to(a.cars, a.best_frame, level=self.app._zoom_level())
+            self.map.zoom_to(a.cars, a.best_frame, level=self.map_panel.zoom_level())
         self.app.set_frame(frame)
 
     def _detail(self, a):
@@ -390,13 +388,9 @@ class ActionTab:
 
     def update_map(self):
         app = self.app
-        m = self.map
-        m.frame = app.frame
-        m.units = app.units
-        m.initials = app.map.initials
         a = self.actions[self.selected] if self.selected is not None and self.selected < len(self.actions) else None
-        m.highlight = tuple(a.cars) if a is not None else ()
         pick = self.driver_var.get()
-        m.selected = next((i for i in app.model.active if app.replay.cars[i].driver == pick), None) \
+        selected = next((i for i in app.model.active if app.replay.cars[i].driver == pick), None) \
             if pick != ALL_DRIVERS else None
-        m.draw_cars()
+        self.map_panel.prepare(app.frame, app.units, tuple(a.cars) if a is not None else (), selected)
+        self.map_panel.draw()
