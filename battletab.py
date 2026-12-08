@@ -15,7 +15,7 @@ import analysis
 import battlechart
 import battles
 import clips
-import mapview
+import mappanel
 
 # (field of battles.Settings, label before the box, lowest, highest, step)
 SETTING_FIELDS = (
@@ -30,15 +30,6 @@ TICK_ON, TICK_OFF = "☑", "☐"
 ALL_DRIVERS = "All drivers"
 BATTLE_TRAIL_S = 4        # defaults of the Battles map (the Overtakes map has its own)
 BATTLE_AHEAD_S = 2
-GAP_ALL, GAP_SELECTED, GAP_OFF = "all", "selected", "off"
-GAP_MODES = ((GAP_ALL, "All cars"), (GAP_SELECTED, "Selected battle / duel only"), (GAP_OFF, "Off"))
-
-
-def _seconds(value, fallback):
-    try:
-        return max(0, min(20, int(round(float(value)))))
-    except (TypeError, ValueError):
-        return fallback
 
 
 def settings_from(saved):
@@ -198,31 +189,13 @@ class BattlesTab:
         self.b_tree.bind("<space>", self._on_battle_space)
         self.bupper.add(left, weight=5)
 
-        map_box = ttk.Labelframe(self.bupper, text="Track map (wheel = zoom, drag = move, double-click = reset)",
-                                 padding=4)
-        mbar = ttk.Frame(map_box)
-        mbar.pack(fill="x")
-        self.btrail_var = tk.StringVar(value=str(_seconds(cfg.get("battle_map_trail_s"), BATTLE_TRAIL_S)))
-        self.bahead_var = tk.StringVar(value=str(_seconds(cfg.get("battle_map_ahead_s"), BATTLE_AHEAD_S)))
-        ttk.Label(mbar, text="Trail behind").pack(side="left")
-        for var, text in ((self.btrail_var, "s   Look ahead"), (self.bahead_var, "s")):
-            spin = ttk.Spinbox(mbar, from_=0, to=20, width=3, textvariable=var, command=self._on_battle_map_options)
-            spin.pack(side="left", padx=4)
-            spin.bind("<Return>", lambda e: self._on_battle_map_options())
-            spin.bind("<FocusOut>", lambda e: self._on_battle_map_options())
-            ttk.Label(mbar, text=text).pack(side="left")
-        ttk.Label(mbar, text="Gap colours:").pack(side="left", padx=(14, 4))
-        saved_gap = cfg.get("battle_map_gaps")
-        self.bgap_var = tk.StringVar(value=dict(GAP_MODES).get(saved_gap, GAP_MODES[0][1]))
-        gbox = ttk.Combobox(mbar, textvariable=self.bgap_var, state="readonly", width=24,
-                            values=[label for _k, label in GAP_MODES])
-        gbox.pack(side="left")
-        gbox.bind("<<ComboboxSelected>>", lambda e: self._on_battle_map_options())
-        self.bmap_canvas = tk.Canvas(map_box, background=mapview.GRASS, height=200, width=200, highlightthickness=0)
-        self.bmap_canvas.pack(fill="both", expand=True)
-        self.battle_map = mapview.MapView(self.bmap_canvas, self.colors_list)
-        self.battle_map.initials = self.map.initials
-        self._on_battle_map_options(redraw=False)
+        self.battle_map_panel = mappanel.MapPanel(
+            self.bupper, self, cfg, "battle_map_", self.colors_list,
+            {"trail_s": BATTLE_TRAIL_S, "ahead_s": BATTLE_AHEAD_S, "zoom": cfg.get("map_zoom", "half"),
+             "labels": self.map_panel.labels()},
+            on_change=lambda: self.model and self.update_battle_map())
+        map_box = self.battle_map_panel.box
+        self.battle_map = self.battle_map_panel.map
         self.bupper.add(map_box, weight=4)
         self.bwork.add(self.bupper, weight=4)
 
@@ -241,21 +214,6 @@ class BattlesTab:
     def toggle_battle_detail(self):
         self.bdetail_open = not self.bdetail_open
         self._apply_battle_detail()
-
-    def _gap_mode(self):
-        return next((k for k, label in GAP_MODES if label == self.bgap_var.get()), GAP_ALL)
-
-    def _on_battle_map_options(self, redraw=True):
-        m = self.battle_map
-        m.trail_s = _seconds(self.btrail_var.get(), BATTLE_TRAIL_S)
-        m.ahead_s = _seconds(self.bahead_var.get(), BATTLE_AHEAD_S)
-        self.btrail_var.set(str(m.trail_s))
-        self.bahead_var.set(str(m.ahead_s))
-        mode = self._gap_mode()
-        m.gap_lines = m.gap_label = mode != GAP_OFF
-        self._save_config(battle_map_trail_s=m.trail_s, battle_map_ahead_s=m.ahead_s, battle_map_gaps=mode)
-        if redraw and self.model:
-            self.update_battle_map()
 
     def _battle_slider(self, parent, title, which):
         """[-] slider [+] and the value, for the clip length before/after."""
@@ -312,7 +270,7 @@ class BattlesTab:
         self.bdriver_box.configure(values=[ALL_DRIVERS] + names)
         self.bdriver_var.set(ALL_DRIVERS)
         self.battle_map.share_from(self.map)
-        for m in (self.map, self.battle_map):
+        for m in self.all_maps():
             m.gaps = measured.gaps
             m.close_s = self.battle_settings.close_s
         self._find_battles()
@@ -390,7 +348,7 @@ class BattlesTab:
         self.battle_settings = st
         self._save_config(battle_settings={name: getattr(st, name) for name, *_r in SETTING_FIELDS}
                           | {"show_lapping": st.show_lapping})
-        for m in (self.map, self.battle_map):
+        for m in self.all_maps():
             m.close_s = st.close_s
         old = (self.battle_ticked, self.battle_clip_override)
         self._find_battles()
@@ -698,7 +656,7 @@ class BattlesTab:
         frame = b.start if j is None else b.phases[j].start
         if len(sel) == 1:
             self.battle_map.zoom_to(b.cars if b.kind != "start" else b.cars[:2], frame,
-                                    level=self._zoom_level())
+                                    level=self.battle_map_panel.zoom_level())
         self._show_battle_detail(b, j)
         if new_battle:
             self.battle_chart.show(b)
@@ -767,16 +725,18 @@ class BattlesTab:
             target = earlier[-1] if earlier else b.red_frames[-1]
         self.set_frame(target)
 
+    def all_maps(self):
+        """The maps of every tab (they share the gaps and the close limit)."""
+        tabs = [getattr(self, name, None) for name in ("stunts_tab", "collisions_tab")]
+        return [self.map, self.battle_map] + [t.map for t in tabs if t is not None]
+
     def update_battle_map(self):
-        m = self.battle_map
-        m.frame = self.frame
-        m.units = self.units
         pick = self.bdriver_var.get()
-        m.selected = next((i for i in self.model.active if self.replay.cars[i].driver == pick), None) \
+        selected = next((i for i in self.model.active if self.replay.cars[i].driver == pick), None) \
             if pick != ALL_DRIVERS else None
         b = self.selected_battle_obj()
-        m.highlight = tuple(b.cars) if (b is not None and b.kind != "start") else ()
-        # "selected battle only": no lines at all while no battle is selected
-        m.gap_cars = set(m.highlight) if self._gap_mode() == GAP_SELECTED else None
-        m.draw_cars()
+        # "Selected only" gap colours: no lines at all while no battle is selected
+        self.battle_map_panel.prepare(self.frame, self.units,
+                                      tuple(b.cars) if (b is not None and b.kind != "start") else (), selected)
+        self.battle_map_panel.draw()
         self.battle_chart.follow()

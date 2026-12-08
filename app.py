@@ -21,7 +21,7 @@ import chartview
 import clips
 import focusplan
 import gamefolder
-import mapview
+import mappanel
 import overtakes
 import replaywriter
 
@@ -325,40 +325,13 @@ class App(tk.Tk, battletab.BattlesTab):
         upper.add(left, weight=3)
 
         # track map (right)
-        map_box = ttk.Labelframe(upper, text="Track map (wheel = zoom, drag = move, double-click = reset)", padding=4)
-        mbar = ttk.Frame(map_box)
-        mbar.pack(fill="x")
-        self.trail_var = tk.StringVar(value=str(cfg.get("map_trail_s", mapview.TRAIL_S)))
-        self.ahead_var = tk.StringVar(value=str(cfg.get("map_ahead_s", mapview.AHEAD_S)))
-        ttk.Label(mbar, text="Trail behind").pack(side="left")
-        sp1 = ttk.Spinbox(mbar, from_=0, to=20, width=3, textvariable=self.trail_var, command=self._on_map_options)
-        sp1.pack(side="left", padx=4)
-        ttk.Label(mbar, text="s   Look ahead").pack(side="left")
-        sp2 = ttk.Spinbox(mbar, from_=0, to=20, width=3, textvariable=self.ahead_var, command=self._on_map_options)
-        sp2.pack(side="left", padx=4)
-        ttk.Label(mbar, text="s").pack(side="left")
-        for spin in (sp1, sp2):
-            spin.bind("<Return>", lambda e: self._on_map_options())
-            spin.bind("<FocusOut>", lambda e: self._on_map_options())
-        mbar2 = ttk.Frame(map_box)
-        mbar2.pack(fill="x", pady=(2, 0))
-        ttk.Label(mbar2, text="Zoom on selecting an overtake:").pack(side="left")
-        saved = cfg.get("map_zoom")
-        self.zoom_var = tk.StringVar(value=dict(self.ZOOM_CHOICES).get(saved, "Half"))
-        zbox = ttk.Combobox(mbar2, textvariable=self.zoom_var, state="readonly", width=7,
-                            values=[label for _k, label in self.ZOOM_CHOICES])
-        zbox.pack(side="left", padx=4)
-        zbox.bind("<<ComboboxSelected>>", lambda e: self._on_map_options())
-        self.initials_var = tk.BooleanVar(value=bool(cfg.get("map_initials", True)))
-        ttk.Checkbutton(mbar2, text="Initials on other cars", variable=self.initials_var,
-                        command=self._on_map_options).pack(side="left", padx=(12, 0))
-        self.gap_lines_var = tk.BooleanVar(value=bool(cfg.get("map_gap_lines", True)))
-        ttk.Checkbutton(mbar2, text="Gap colours", variable=self.gap_lines_var,
-                        command=self._on_map_options).pack(side="left", padx=(12, 0))
-        self.map_canvas = tk.Canvas(map_box, background=mapview.GRASS, height=200, width=200, highlightthickness=0)
-        self.map_canvas.pack(fill="both", expand=True)
-        self.map = mapview.MapView(self.map_canvas, COLORS)
-        self._on_map_options(redraw=False)
+        legacy_gaps = None if "map_gap_lines" not in cfg else ("all" if cfg.get("map_gap_lines") else "off")
+        legacy_labels = None if "map_initials" not in cfg else ("initials" if cfg.get("map_initials") else "full")
+        self.map_panel = mappanel.MapPanel(upper, self, cfg, "map_", COLORS,
+                                           {"labels": legacy_labels or "initials", "gaps": legacy_gaps or "all"},
+                                           on_change=self._on_map_options)
+        map_box = self.map_panel.box
+        self.map = self.map_panel.map
         upper.add(map_box, weight=4)
         self.work.add(upper, weight=4)
 
@@ -383,33 +356,15 @@ class App(tk.Tk, battletab.BattlesTab):
         self._label_chart_button()
         save_config(chart_visible=self.chart_visible)
 
-    ZOOM_CHOICES = (("off", "Off"), ("half", "Half"), ("full", "Full"))
-
     def _zoom_level(self):
-        label = self.zoom_var.get()
-        return next((k for k, text in self.ZOOM_CHOICES if text == label), "half")
+        return self.map_panel.zoom_level()
 
-    def _on_map_options(self, redraw=True):
-        def seconds(var, fallback):
-            try:
-                return max(0, min(20, int(round(float(var.get())))))
-            except (TypeError, ValueError):
-                return fallback
-        self.map.trail_s = seconds(self.trail_var, mapview.TRAIL_S)
-        self.map.ahead_s = seconds(self.ahead_var, mapview.AHEAD_S)
-        self.trail_var.set(str(self.map.trail_s))
-        self.ahead_var.set(str(self.map.ahead_s))
-        self.map.initials = bool(self.initials_var.get())
-        self.map.gap_lines = bool(self.gap_lines_var.get())
-        if hasattr(self, "battle_map"):
-            self.battle_map.initials = self.map.initials
-        if redraw and self.model and self.selected_overtake is not None:     # show the new zoom at once
+    def _on_map_options(self):
+        """An option of the Overtakes map changed: show the new zoom and labels at once."""
+        if self.model and self.selected_overtake is not None:
             o = self.overtakes[self.selected_overtake]
             self.map.zoom_to((o.overtaker, o.passed), o.frame, level=self._zoom_level())
-        save_config(map_trail_s=self.map.trail_s, map_ahead_s=self.map.ahead_s,
-                    map_zoom=self._zoom_level(), map_initials=self.map.initials,
-                    map_gap_lines=self.map.gap_lines)
-        if redraw and self.model:
+        if self.model:
             self._update_map()
 
     def _show_clip_panel(self, show):
@@ -1172,12 +1127,9 @@ class App(tk.Tk, battletab.BattlesTab):
         self._update_map()
 
     def _update_map(self):
-        self.map.frame = self.frame
-        self.map.units = self.units
-        self.map.selected = self.selected_car()
         o = self.overtakes[self.selected_overtake] if self.selected_overtake is not None else None
-        self.map.highlight = (o.overtaker, o.passed) if o else ()
-        self.map.draw_cars()
+        self.map_panel.prepare(self.frame, self.units, (o.overtaker, o.passed) if o else (), self.selected_car())
+        self.map_panel.draw()
         self.update_battle_map()
         self.stunts_tab.update_map()
         self.collisions_tab.update_map()

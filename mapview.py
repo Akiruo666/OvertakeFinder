@@ -37,7 +37,7 @@ class MapView:
         self.trail_s = TRAIL_S
         self.ahead_s = AHEAD_S
         self.units = analysis.METRIC
-        self.initials = True
+        self.other_labels = "initials"   # cars that are not selected: "full", "initials" or "hidden"
         self.labels = []
         self._hits = []                   # (x, y, car index) of the cars on screen
         canvas.bind("<Configure>", self._on_configure)
@@ -215,15 +215,17 @@ class MapView:
         if self._recentre(f):                  # view jumped: the track layer must follow
             self.redraw()
             return
-        many = len(model.active) > 12
         focus = set(self.highlight) | ({self.selected} if self.selected is not None else set())
         dim = bool(self.highlight)
         step_s = replay.interval_ms / 1000.0
         trail_n = int(self.trail_s / step_s)
         ahead_n = int(self.ahead_s / step_s)
-        order = sorted(model.active, key=lambda i: i in focus)       # focus cars on top
+        # "hidden": only the selected cars (all cars while nothing is selected)
+        shown = [i for i in model.active if i in focus] if (self.other_labels == "hidden" and focus) \
+            else list(model.active)
+        order = sorted(shown, key=lambda i: i in focus)       # focus cars on top
         screen = {}
-        for i in model.active:
+        for i in shown:
             p = replay.cars[i].positions[f]
             if p != (0.0, 0.0, 0.0):
                 screen[i] = self._to_screen(p[0], p[2])
@@ -249,11 +251,14 @@ class MapView:
             fill = col if (i in focus or not dim) else _fade(col, 0.6)
             c.create_oval(px - r, py - r, px + r, py + r, fill=fill, outline="#111111" if i in focus else "white",
                           width=2 if i in focus else 1, tags="cars")
-            alone = all(j == i or abs(screen[j][0] - px) > 70 or abs(screen[j][1] - py) > 14 for j in screen)
-            if i in focus or (not many and alone and not self.initials):
+            if i in focus:          # selected cars: full name, larger
+                name = car.driver if len(car.driver) < 24 else car.driver[:22] + ".."
+                c.create_text(px + r + 4, py, anchor="w", text=name, font=("TkDefaultFont", 11, "bold"),
+                              fill="#111111", tags="cars")
+            elif self.other_labels == "full":
                 name = car.driver if len(car.driver) < 16 else car.driver[:14] + ".."
                 c.create_text(px + r + 3, py, anchor="w", text=name, font=("TkDefaultFont", 8), tags="cars")
-            elif self.initials:
+            elif self.other_labels == "initials":
                 c.create_text(px + r + 2, py, anchor="w", text=self.labels[i] if self.labels else initials(car.driver),
                               font=("TkDefaultFont", 10, "bold"), fill="#222222", tags="cars")
         t = model.time_s(f)

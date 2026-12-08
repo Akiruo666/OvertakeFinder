@@ -27,6 +27,14 @@ The window has four tabs and a time bar (slider, `<<` `<` `>` `>>`, left/right a
 - **Drivers and lap times**: classification (laps completed, then total time), best lap, every lap time, distance driven.
 - **Standings at the selected moment**: lap, time gap to the car ahead, speed, gap to the car ahead and to the leader (metres). The row of a car is coloured by its time gap to the car ahead: yellow up to the *Close up to* setting of the Battles tab (1.0 s), orange under 0.5 s, red under 0.2 s or side by side.
 
+**Track map (on the Overtakes, Battles, Stunts and Collisions tabs)**
+Every map has the same bar, and every tab remembers its own choices:
+- *Trail behind* / *Look ahead* (seconds of path behind and in front of the selected cars; 4 / 3 s on the Overtakes tab, 4 / 2 s on the others).
+- *Zoom on selecting*: Off, Half (about 450 m of track across the map) or Full (about 120 m).
+- *Other cars*: how the cars that are not selected are shown: **Full name**, **Initials** or **Hidden** (only the selected cars are drawn; while nothing is selected all cars stay visible).
+- *Gap colours*: **All cars**, **Selected only** or **Off** (see Battles).
+- The selected cars carry their full name in a larger bold font. Point at any car to see its full name.
+
 **Overtakes tab**
 - *Show overtakes with the note*: one checkbox per note (Lapping, Overtaker off track, Passed car off track, Contact, Start), all on by default; untick them all to see only the clean overtakes. *Start* = during the start, before battles are searched.
 - *Speed diff.*: speed of the overtaker minus that of the passed car at the pass. *Score* (the list stays in race order): 4 per second side by side within 5 s of the pass, 1.5 per second close behind (1 s or less) in the 10 s before it, 10 when both brake hard (late braking), 15 for a counter attack (passed back within 10 s), 15 for the lead / 8 into the top 3, minus 15 for lapping, 10 per car off track and 5 for contact.
