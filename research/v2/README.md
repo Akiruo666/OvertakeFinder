@@ -13,7 +13,7 @@ python research/v2/inspect_v2.py <replay.acreplay>
 | `v2file.py` | opens a v2 replay: chunks, trailer, schema; `entries(chunk, group)` decodes the entries of a group |
 | `schema.py` | parses the schema in the trailer |
 | `walk.py` | walks the entries of an unpacked chunk |
-| `decode.py` | time lists and value columns (encodings 3, 4, 5, 11; 9 and 13 not yet in `values()`) |
+| `decode.py` | time lists and value columns (encodings 3, 4, 5, 9, 11, 14 in `values()`; `body()` for positions and velocities incl. encoding 13) |
 | `inspect_v2.py` | summary: car slots, laps, how well positions decode |
 
 ## Reference data from the game: `lua/ReplayDump`

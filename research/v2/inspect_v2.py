@@ -4,7 +4,7 @@ Run:  python inspect_v2.py <replay.acreplay>     (needs: pip install zstandard)
 
 Prints the container layout, which car slot every data set belongs to, laps counted from the
 lap timer, and for every car how far its decoded path stays from the paths of the others
-(a check that positions decode right: about 1 m for encoding 11, more for encoding 13)."""
+(a check that positions decode right: within about a metre, the width of a racing line)."""
 import math
 import os
 import sys
@@ -29,7 +29,7 @@ def main(path):
     paths = []
     for gi, en in bodies:
         f = en["fields"][0]
-        cols = decode.values(f, en["times"], en["count"])
+        cols, _vel = decode.body(en)
         paths.append((car_of(v.groups[gi]), f["enc"] & 0xff, [(cols[0][k] * f["q"], cols[2][k] * f["q"]) for k in range(en["count"])]))
     for car, enc, P in paths:
         others = [p for c, e, Q in paths if c != car and e == 11 for p in Q[::5]]

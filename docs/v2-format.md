@@ -12,8 +12,8 @@ In the game, CSP reads these files for Lua apps with `ac.ReplayFile()` (see the 
 compound, connected, disconnected, session), `sample()` and `trajectory()` per car. That is the
 reference to compare against once this decoder works.
 
-Status: **research, not used by the program yet.** Marked *(open)* below where it is not
-understood yet.
+Status: **research, not used by the program yet.** Positions, velocities, orientation, inputs and the
+slow data decode exactly (checked against CSP's own values); the events in the trailer are still open.
 
 ## 1. File layout
 
@@ -100,49 +100,60 @@ interpolated.
 - kind 2: start time, then per sample after the first the gap in µs (zigzag).
 
 **Values.** Stored per component (all values of x, then all of y, …): per sample one zigzag
-varint. Decoding by encoding:
+varint (encoding 9: plain varints). Decoding by encoding:
 
 | Encoding | Decoding |
 |---|---|
 | 3, 5 | first value, then differences: `v[k] = v[k-1] + r[k]` |
-| 9 | XOR with the previous value: `v[k] = v[k-1] ^ r[k]` (gear, flags, laps in ms) |
-| 4, 11 | linear prediction from the previous two values, scaled to the time step: `v[k] = v[k-1] + round((v[k-1] - v[k-2]) * dt[k] / dt[k-1]) + r[k]`, with the prediction 0 for `k = 1` |
-| 14 | quaternion: three components with encoding 11, the fourth column says which component was left out (computed as `sqrt(1 - a² - b² - c²)`) |
-| 13 | position predicted from the referenced field (velocity) *(open, see below)* |
-| 11 for `vel` | velocity: the change in position since the previous sample divided by the time step, plus the correction: `v[k] = round((p[k] - p[k-1]) · q_pos / dt / q_vel) + r[k]`; the first value is stored as it is |
+| 9 | XOR with the previous value, plain (not zigzag) varints: `v[k] = v[k-1] ^ r[k]` (gear, flags, `connected`, laps in ms) |
+| 4, 11 | linear prediction from the previous two values, scaled to the time step: `v[k] = v[k-1] + round((v[k-1] - v[k-2]) · dt[k] / dt[k-1]) + r[k]`; the prediction is 0 for `k = 1` (and after a time step of 0). Used for positions **and** velocities. |
+| 14 | quaternion: three components like encoding 11, the fourth column says which component was left out (computed as `sqrt(1 - a² - b² - c²)`) |
+| 13 | position from the referenced field (velocity, decoded first with encoding 11): `p[k] = p[k-1] + round((v[k-1] + v[k]) / 2 · dt · q_vel / q_pos) + r[k]` |
+
+**`round` rounds halves away from zero** (C `round()`). Python's `round()` (halves to even) gives
+drift of metres over a chunk, because the second-order prediction carries every rounding error on.
 
 Value = integer × quantum.
+
+**Time.** Replay time (as `ac.ReplayFile()` gives it) = sample time − start of the replay; in the
+example the start is 1151.851 s of session time, 27 ms after the start time in the first chunk
+header. Samples lie on a 30 ms grid per stream; the grid phase can differ between chunks.
+
+**Glitches.** One sample can hold a jump of thousands of kilometres (car 2 at 810.27 s); CSP reports
+it as a `teleport` event with that distance. The samples after it decode normally.
 
 **Checks that passed**
 - Byte counts: every field consumes exactly its length; all 376 entries of a chunk walk through
   and match the schema hashes.
-- Positions (encoding 11): realistic laps (accelerating on a straight 113 → 134 km/h, braking to
-  80 km/h, turning through corners); paths of different cars lie within about 1 m of each other;
-  the end of a chunk lands within 3–10 m of the stored start of the next chunk.
+- **Against CSP's own values** (`research/v2/lua/ReplayDump`, `ac.ReplayFile():sample()` every 0.03 s
+  for cars 0, 2 and 3 over two stretches of 40 s):
+  - positions, encoding 11: median 0.2–1.2 mm, largest 9 mm (CSP's values interpolated to the sample
+    times), no drift;
+  - positions, encoding 13 (car 0): median 6–10 mm, largest 13 mm;
+  - velocities: exact (largest 0.08 m/s);
+  - `last_lap` of car 0 (encoding 9): 68 565 and 69 012 ms, exactly laps 9 and 10 of CSP's lap list.
 - Brake: full brake exactly where the speed drops; gear goes 2 → N → 3 → N → 4.
 - Orientation: the heading from `quat` follows the direction of travel within a few degrees.
-- Velocity (encoding 11 positions): matches the velocity from the positions to a median 0.05 m/s.
 - Laps: the lap timer resets 19–22 times per car, which fits the race.
 
-## 4. Open points
+## 4. Laps and events (from `ac.ReplayFile()`)
 
-1. **Encoding 13** (positions of car 0, the only car with full data, probably the car that
-   recorded the replay): its raw corrections are tiny (the prediction is good), and the first
-   one is 0, so the first step already comes from the velocity. Tried, all drifting off the track
-   within a chunk (checked against the paths of the other cars): velocity as differences, with
-   linear prediction (scaled or not), from the previous or current change in position; position
-   from the previous, current or average velocity. Best so far: velocity with scaled linear
-   prediction, position `p[k-1] + v[k-1]·dt + r[k]`, up to about 20 m off. Without a reference
-   for car 0 every check is circular; next step: reference values from the game
-   (`ac.ReplayFile():sample(0, t)`) to read the formula off directly.
-2. ~~Velocity~~: solved (see the table in section 3): predicted from the change in position. Over all
-   cars of two chunks the decoded velocity matches the velocity from the positions to a median
-   0.05 m/s, without drift. Predictions from earlier velocities alone (linear, with or without time
-   scaling) all drift.
-3. **Drift of 3–10 m per chunk** for encoding 11: every chunk starts again with an absolute
-   value, so it does not add up; it can be spread back over the chunk until the exact prediction
-   (rounding, fixed point) is known.
-4. **The rest of the trailer** (events: laps, contacts, teleports?).
-5. Then: a reader in `acreplay.py` that gives the same per-car data as for version 16 (positions
-   on a fixed time grid, speed, laps, brake, tyre dirt, wheel load, tilt, damage), so the rest of
-   the program works unchanged. Writing (cutting) v2 replays is a separate, harder question.
+What CSP reads from this replay (`replaydump_….txt`), useful to check the trailer data against:
+- laps only for car 0 (22, with lap time, valid and cuts); the online cars have only their lap timer
+  in the chunks, so their laps come from its resets;
+- events: `session`, `teleport` (with distance and kind; kind 1 at the end = back to the pits),
+  `connected` / `disconnected`, `compound`, `contact` (other car, or the car's own index for walls and
+  the track, with normal and point), `collision` (only car 0: contacts, position, normal, withCar),
+  `lap` and `cut` (only car 0).
+
+## 5. Open points
+
+1. **The rest of the trailer**: probably the events above; not decoded yet. Not needed to read
+   positions, laps (from the lap timer) and inputs.
+2. **A reader in `acreplay.py`** that gives the same per-car data as for version 16 (positions on a
+   fixed time grid, speed, laps, brake, tyre dirt, wheel load, tilt, damage), so the rest of the
+   program works unchanged. Writing (cutting) v2 replays is a separate, harder question.
+
+Solved since the first notes: velocities (they use encoding 11 like positions; an earlier guess,
+"from the change in position", was only close), encoding 13 and the drift of 3–10 m per chunk
+(both came from rounding halves to even instead of away from zero).
