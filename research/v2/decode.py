@@ -83,3 +83,19 @@ def values(f, ts, n):
         else:
             out.append(series(col, "cum"))
     return out
+
+
+def velocity(fv, pos_ints, qp, ts, n):
+    """Velocity columns (integers of fv's quantum) of a body entry with encoding-11 positions:
+    each sample is the change in position since the previous sample divided by the time step,
+    plus the stored correction (the first sample is stored as it is)."""
+    rv, _ = raw(fv, n)
+    out = []
+    for i in range(fv["comps"]):
+        col = [rv[i][0]]
+        for k in range(1, n):
+            dt = (ts[k] - ts[k-1]) / 1e6
+            pred = round((pos_ints[i][k] - pos_ints[i][k-1]) * qp / dt / fv["q"]) if dt else col[-1]
+            col.append(pred + rv[i][k])
+        out.append(col)
+    return out

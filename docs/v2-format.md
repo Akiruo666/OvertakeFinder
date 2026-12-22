@@ -109,6 +109,7 @@ varint. Decoding by encoding:
 | 4, 11 | linear prediction from the previous two values, scaled to the time step: `v[k] = v[k-1] + round((v[k-1] - v[k-2]) * dt[k] / dt[k-1]) + r[k]`, with the prediction 0 for `k = 1` |
 | 14 | quaternion: three components with encoding 11, the fourth column says which component was left out (computed as `sqrt(1 - a² - b² - c²)`) |
 | 13 | position predicted from the referenced field (velocity) *(open, see below)* |
+| 11 for `vel` | velocity: the change in position since the previous sample divided by the time step, plus the correction: `v[k] = round((p[k] - p[k-1]) · q_pos / dt / q_vel) + r[k]`; the first value is stored as it is |
 
 Value = integer × quantum.
 
@@ -120,17 +121,24 @@ Value = integer × quantum.
   the end of a chunk lands within 3–10 m of the stored start of the next chunk.
 - Brake: full brake exactly where the speed drops; gear goes 2 → N → 3 → N → 4.
 - Orientation: the heading from `quat` follows the direction of travel within a few degrees.
+- Velocity (encoding 11 positions): matches the velocity from the positions to a median 0.05 m/s.
 - Laps: the lap timer resets 19–22 times per car, which fits the race.
 
 ## 4. Open points
 
 1. **Encoding 13** (positions of car 0, the only car with full data, probably the car that
-   recorded the replay): predicted from the velocity each step. The best variant so far
-   (velocity with encoding 11, position `p[k-1] + v[k-1]·dt + r[k]`) drifts up to 20 m off the
-   track within a chunk.
-2. **Velocity** (`vel`, encoding 11): the linear prediction gives noisy values; the values look
-   right when predicted from the change in position, but that is not confirmed. Not needed for
-   the program (speed can come from positions).
+   recorded the replay): its raw corrections are tiny (the prediction is good), and the first
+   one is 0, so the first step already comes from the velocity. Tried, all drifting off the track
+   within a chunk (checked against the paths of the other cars): velocity as differences, with
+   linear prediction (scaled or not), from the previous or current change in position; position
+   from the previous, current or average velocity. Best so far: velocity with scaled linear
+   prediction, position `p[k-1] + v[k-1]·dt + r[k]`, up to about 20 m off. Without a reference
+   for car 0 every check is circular; next step: reference values from the game
+   (`ac.ReplayFile():sample(0, t)`) to read the formula off directly.
+2. ~~Velocity~~: solved (see the table in section 3): predicted from the change in position. Over all
+   cars of two chunks the decoded velocity matches the velocity from the positions to a median
+   0.05 m/s, without drift. Predictions from earlier velocities alone (linear, with or without time
+   scaling) all drift.
 3. **Drift of 3–10 m per chunk** for encoding 11: every chunk starts again with an absolute
    value, so it does not add up; it can be spread back over the chunk until the exact prediction
    (rounding, fixed point) is known.
