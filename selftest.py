@@ -48,4 +48,9 @@ import test_actions
 if not test_actions.run():
     print("Stunt and collision checks FAILED.")
     sys.exit(1)
+print("v2 reader checks:")
+import test_v2
+if not test_v2.run():
+    print("v2 reader checks FAILED.")
+    sys.exit(1)
 print("Self-test finished.")

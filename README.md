@@ -99,6 +99,21 @@ The program checks each file and tries, in order:
 
 The line under the file name shows which method was used. If neither works, the program offers to save a small **diagnostic report** (text file). Send that file (or the replay itself) to get support for the format added.
 
+## New replays of CSP 0.3.2 (v2)
+
+Custom Shaders Patch 0.3.2 records replays in a new, much smaller format (version 100, enabled by default).
+The program reads them for analysis: every tab works (classification, overtakes, battles, stunts, collisions),
+with the same data per car as for older replays: positions, speed, laps (from the lap timer; the full lap
+list is only stored for car 0), pedals, gear, tilt, tyre dirt, and wheel load and damage where the replay
+holds them. The line under the file name says "read with: v2 (CSP 0.3.2+)".
+
+- **Cutting** a v2 replay into a new replay (*Save new replay...*) is not supported yet. In the game, the
+  replay bar's cut markers and *Save replay* keep one part of a replay.
+- Running from source needs the **zstandard** package (`pip install zstandard`), or Python 3.14+. The exe
+  includes it.
+- The format is described in [docs/v2-format.md](docs/v2-format.md); the decoding was checked against what
+  CSP itself reads (positions within about 1 mm, 1 cm for car 0; speed exact).
+
 ## Cars without position data
 
 Some replays (seen in an online Practice session) list many drivers but only record movement for some of them; every frame of the other cars is empty. Those cars are shown at the bottom of the drivers table as "no position data", and are left out of the standings and the chart. A note under the file name says how many.

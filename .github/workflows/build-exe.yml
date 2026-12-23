@@ -18,14 +18,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install zstandard (reads v2 replays of CSP 0.3.2+) and PyInstaller
+        run: python -m pip install zstandard pyinstaller
+
       - name: Self-test (parses any .acreplay in the repo)
         run: python selftest.py
 
-      - name: Install PyInstaller
-        run: python -m pip install pyinstaller
-
       - name: Build exe
-        run: pyinstaller --onefile --windowed --name ACOvertakeFinder app.py
+        run: pyinstaller --onefile --windowed --hidden-import zstandard --name ACOvertakeFinder app.py
 
       - uses: actions/upload-artifact@v4
         with:
