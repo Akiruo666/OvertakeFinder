@@ -27,7 +27,7 @@ values) and are sampled on a 30 ms grid. The contact records in the event blocks
 | `ACRP2END` | end marker (8 bytes, after a u64 with the trailer size) |
 
 **ACRP2 header** (48 bytes, little endian): `"ACRP2\0\0\0"`, u32 2 (version), u32 15000,
-u32 1, u32 hash, u32 0, u32 offset of the `ACRP2` header in the file, u32 0, u32 48, u32 4372,
+u32 1, u64 recording start (Unix seconds), u64 offset of the `ACRP2` header in the file, u32 48, u64 4372,
 u32 0, then `"CHNK"`.
 
 **Chunk header** (48 bytes): `"CHNK"`, u32 48, u32 chunk number, u32 number of entries,
@@ -36,28 +36,32 @@ u16 1, u16 4372, u32 0; the zstd frame follows. In the example the numbers start
 first 57 chunks (19 minutes before the race) are not in the file. Replay time 0 is the start
 time of the first chunk.
 
-**Trailer** (`"TRLR"`, u32 compressed size, u32 unpacked size, u32 checksum, zstd frame): starts
-with the chunk index (offset, times and number per chunk), then the schema (section 2) from
-the 8-byte schema hash on, then a table of group hashes and about 8 KB of data *(open:
-probably the events that `ac.ReplayFile():events()` lists)*.
+**Trailer** (`"TRLR"`, u32 compressed size, u32 unpacked size, u32 CRC-32 of the unpacked data,
+zstd frame): starts with the chunk index (u64 offset of the `ACRP2` header, u64 end time, u32 chunk
+count, u16 entry size 32, then per chunk u64 file offset, u64 start, u64 end, u32 number, u32
+compressed size), then u32 descriptor count and the schema (section 2), then a sorted table of the
+8-byte ids and about 8 KB *(open)*. The chunk header's last u32 is the CRC-32 of the compressed data.
 
 ## 2. Schema
 
-From the schema hash on: a list of **groups**. Every group:
+A list of **groups** (stream descriptors). Every group:
 
-- u16 name length, name (`frame`, `weather`, `body`, `rot`, `wheel_pos:0..3`,
+- u32 length of the descriptor (without this u32), u64 **stream id** (the key of its blocks in the
+  chunks), u16 name length, name (`frame`, `weather`, `body`, `rot`, `wheel_pos:0..3`,
   `wheel_rot:0..3`, `dyn`, `dyn:rpm`, `dyn:slip_angle`, `dyn:slip_ratio`, `dyn:nd_slip`,
   `dyn:load`, `dyn:bodywork`, `dyn:drivetrain`, `dyn:turbo`, `spin`, `inputs`, `slow`,
   `ext_car`, `flames`, `wings`, `c:brake_temp`);
-- 20 bytes: u8 kind (2 = session, 0 = car), **u8 car slot** (0-based index in the car list of
-  the old header), 3 bytes 0, u8 flag, u32 period in µs (30000 for most, 250000 for `slow`,
+- 20 bytes: u8 kind (2 = session, 0 = car), **u32 car slot** (0-based index in the car list of
+  the old header), u8 flag, u32 period in µs (30000 for most, 250000 for `slow`,
   500000 for `frame`), u8 0, u16 4375 (car groups) or 0, u8 0, u32 size of the decoded record,
   u16 number of fields;
 - the fields, each: u16 record size, u16 name length, name, u8 value type, u8 components,
   u8 meaning (1 value, 2 rotation, 3 local position, 4 rotation, 5 world position), u8
   referenced field (255 = none), u8 **encoding**, f32 **quantum** (step size), u32 offset in
-  the decoded record;
-- 12 bytes: u32, then the group's **8-byte hash**.
+  the decoded record.
+
+(The first notes read the u32 length and the u64 id of the next descriptor as a 12-byte "tail" of the
+group before it; that gave the same result except for the first and the last group.)
 
 Car slots with data in the example: 0, 2, 4, 5, 8, 10, 12, 15, 17, 19, 20, 16, 18, 21, 3. Slots
 without a group set (not connected online) have no data.
@@ -82,15 +86,18 @@ Fields of interest:
 
 ## 3. Chunk data
 
-An unpacked chunk: the 8-byte schema hash, then one **entry per group** in schema order (a group
-without data in that chunk is left out; the last group entry has no hash of its own: it is followed by
-`02 00 00 00 00 00 00 00` and the event block, or by nothing), then the **event block** (section 3b):
+An unpacked chunk is a row of **blocks** (the chunk header gives their number). Every block: u64
+stream id, u32 block type, u32 item count, u64 payload length, the payload. Types: **0** samples of
+the group with that stream id (a group without data in a chunk has no block), **1** stream descriptors
+(as in the trailer, without the count; live files), **2** event records (section 3b, id 2).
 
-- u32 0, u32 number of samples, u32 data length, u32 0;
-- data: u32 number of samples, u16 number of fields, u16 time list kind, u32 time list length,
-  the time list, then per field: u16 encoding (low byte) + value type (high byte), u8
-  components, u8 flag, f32 quantum, u32 length, the values;
-- the group's 8-byte hash.
+A sample block's payload: u32 number of samples, u16 number of fields, u16 time list kind, u32 time
+list length, the time list, then per field: u16 encoding (low byte) + value type (high byte), u8
+components, u8 flag, f32 quantum, u32 length, the values.
+
+(The first notes read every block's id as a "hash after the entry before it". That gave the right group
+for almost all blocks, but not where a chunk starts differently or groups are missing: the program now
+reads the block headers.)
 
 **Samples are not regular.** CSP stores a sample when the value moved away from its prediction
 (body: about every 30–40 ms while driving, every 0.8 s standing still). Values in between are
@@ -144,11 +151,11 @@ it as a `teleport` event with that distance. The samples after it decode normall
 
 ## 3b. Event block
 
-The last entry of a chunk: u32 2, u32 number of records, u32 length, u32 0, then the records:
+A block of type 2, its payload is the records:
 
 | bytes | meaning |
 |---|---|
-| 8 | key: a hash per car (0 for session events); how it is made is not known |
+| 8 | key: the entity id of the car (0 for session events); identity records with the same key name the car |
 | u64 | time (µs, the same clock as the samples) |
 | u32 | record type |
 | u32 | size of the body |
@@ -163,8 +170,10 @@ The last entry of a chunk: u32 2, u32 number of records, u32 length, u32 0, then
 Checked: all 11 contacts CSP lists (`replaydump_….txt`) with the same times, points, normals and
 other cars, e.g. car 0 with car 16 at 410.31–410.49 s.
 
-The record does not hold its own car. The program finds it per key: for a wall contact the other car is
-the car itself; for a car contact it is the car closest to the other car (within 5 m). Every record votes.
+The record does not hold its own car; its key is the car's entity id. **Identity records** (type
+`0x4000000b`, same key: u32 3, then model, skin, driver, nation, team, each u16 length + bytes) name
+the car; the program uses them where model, skin and driver match one car. Otherwise it finds the car
+per key from the contacts: for a wall contact the other car is the car itself; for a car contact it is the car closest to the other car (within 5 m). Every record votes.
 On a tie, a key that also has collision records (type `0x20000008`, 34 or 64 bytes, only the local car)
 is read as a car contact, else as a wall contact. In the example: car 0 (contacts with cars 12, 21 and 16;
 only the local car's contacts with other cars are recorded) and cars 3 and 17 (walls).
@@ -194,7 +203,19 @@ What CSP reads from this replay (`replaydump_….txt`), useful to check the trai
   the track, with normal and point), `collision` (only car 0: contacts, position, normal, withCar),
   `lap` and `cut` (only car 0).
 
-## 6. Open points
+## 6. Second investigation
+
+Another investigation of the same race (other saved files, December 2026; a hand-off document for
+AC-tionFinder) found the same encodings, rounding, time lists and contact layout independently, and
+supplied the block and descriptor framing above, the CRCs, the identity records and these record
+types: `0x20000003` session, `0x20000010` teleport (f32 distance, u32 kind), `0x20000004` connected,
+`0x20000005` disconnected, `0x20000006` lap (u32 lap time ms, lap count, valid, cuts), `0x2000000f`
+cut, `0x4000000d` compound, codec 12 (two delta-coded byte planes per component, combined into a
+float16: `ext_car` squash, contact normal, skew) and codec 10 (wheel spin phase). It also found the
+replay time origin = the first body time stamp of car 0 (21 ms after the first chunk start in its
+file; 27 ms in ours).
+
+## 7. Open points
 
 1. **The rest of the trailer and the other event records**: not decoded yet (the events above are
    in the chunks' event blocks, section 3b; contacts are read). The trailer's table after the schema is
