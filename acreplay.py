@@ -94,8 +94,8 @@ class Car:
                                 # its side, 180 = on its roof), whole degrees
     damage: object = None       # array('H') per frame: sum of the damage values (0 = none)
     vertical_ms: list = None    # v2 only: vertical speed per frame (m/s, up = +)
-    wheels_hanging: bytes = None  # v2 only: per frame the number of wheels whose suspension
-                                # hangs fully extended (as in the air)
+    wheels_hanging: bytes = None  # v2 only: per frame bit 0-3 (as wheels_air) set = that wheel's
+                                # suspension hangs fully extended (as in the air)
     has_positions: bool = True  # False if every position in the file is (0, 0, 0)
 
     @property

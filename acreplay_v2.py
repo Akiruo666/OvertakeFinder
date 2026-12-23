@@ -590,8 +590,8 @@ def _rot(car, parts, grid, frames):
 
 
 def _hanging(car, wheels, grid, frames):
-    """wheels_hanging: per frame the number of wheels whose suspension (sus_pos y, car space) is
-    within DROOP_M of the lowest value this car reaches in the replay: fully extended, as in the
+    """wheels_hanging: per frame bit w set (w = 0 front left, 1 front right, 2 rear left, 3 rear
+    right) when that wheel's suspension (sus_pos y, car space) is within DROOP_M of the lowest value this car reaches in the replay: fully extended, as in the
     air. The wheel load is not recorded for online cars, so this and the vertical speed are what
     is left to see a jump."""
     cols = []
@@ -601,7 +601,7 @@ def _hanging(car, wheels, grid, frames):
             return
         cols.append(c[1])
     droop = min(min(c) for c in cols) + DROOP_M
-    car.wheels_hanging = bytes(sum(1 for c in cols if c[k] <= droop) for k in range(frames))
+    car.wheels_hanging = bytes(sum(1 << w for w, c in enumerate(cols) if c[k] <= droop) for k in range(frames))
 
 
 def _load(car, parts, grid, frames):

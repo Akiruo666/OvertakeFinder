@@ -116,7 +116,7 @@ def _falls(car, n, dt):
         b = a
         while b + 1 < n and vy[b + 1] - vy[a] <= -FALL_MS2 * (b + 1 - a) * dt:
             b += 1
-        if b - a >= need and max(hang[a:b + 1]) >= FALL_WHEELS:
+        if b - a >= need and max(bin(m).count("1") for m in hang[a:b + 1]) >= FALL_WHEELS:
             out.append((a, b))
             a = b + 1
         else:
@@ -203,9 +203,11 @@ def find_stunts(model):
                 act.flags.append("estimated (no wheel load in the replay)")
                 act.score *= ESTIMATED
             out.append(act)
-        # two wheels: both wheels of one side in the air, the others on the ground
+        # two wheels: both wheels of one side in the air, the others on the ground; without wheel
+        # load estimated from both wheels of one side hanging fully extended
+        lift = air if car.wheels_air is not None else (getattr(car, "wheels_hanging", None) or b"")[:n]
         for mask, side in ((LEFT_WHEELS, "left"), (RIGHT_WHEELS, "right")):
-            flags = [m == mask for m in air]
+            flags = [m == mask for m in lift]
             for a, b in _runs(flags, int(round(TWO_WHEELS_MIN_S / dt))):
                 most = max(tilt[a:b + 1])
                 if (speed[a] < TWO_WHEELS_MIN_KMH or most < TWO_WHEELS_MIN_DEG or most > SIDE_DEG
@@ -218,6 +220,9 @@ def find_stunts(model):
                                    "tilt_deg": max(tilt[a:b + 1])})
                 act.flags.append("%s wheels up" % side)
                 act.score = 20 * dur + max(speed[a:b + 1]) / 10
+                if car.wheels_air is None:
+                    act.flags.append("estimated (no wheel load in the replay)")
+                    act.score *= ESTIMATED
                 out.append(act)
         # on its side or roof
         for a, b in _runs([t >= SIDE_DEG for t in tilt], int(round(SIDE_MIN_S / dt)), gap=5):
