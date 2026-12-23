@@ -460,6 +460,13 @@ def load_bytes(buf, path=""):
     if len(buf) < 64:
         raise ReplayError("The file is too small to be a replay.",
                           diagnose(buf))
+    import acreplay_v2
+    if acreplay_v2.is_v2(buf):              # new format of CSP 0.3.2+: its own reader, no fallback
+        try:
+            return acreplay_v2.load(buf, path)
+        except (acreplay_v2.V2Error, struct.error, ValueError, IndexError, MemoryError) as exc:
+            raise ReplayError("This replay uses the new format of CSP 0.3.2 (v2) and could not be read: %s" % exc,
+                              diagnose(buf)) from exc
     attempts = []
     for name, strategy in STRATEGIES:
         try:

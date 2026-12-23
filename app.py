@@ -783,6 +783,11 @@ class App(tk.Tk, battletab.BattlesTab):
         if not spans:
             messagebox.showinfo("Save new replay", "Tick at least one overtake or battle first (column 'Use').")
             return
+        if self.replay.strategy.startswith("v2"):
+            messagebox.showerror("Save new replay", "This replay uses the new format of CSP 0.3.2 (v2). It can be "
+                                 "analysed, but cutting it into a new replay is not supported yet.\n\nIn the game, "
+                                 "the replay bar's cut markers and 'Save replay' keep one part of a replay.")
+            return
         if self.replay.strategy != "exact layout":
             messagebox.showerror("Save new replay", "This replay was only read in limited mode, "
                                  "so it cannot be cut into a new replay.")
