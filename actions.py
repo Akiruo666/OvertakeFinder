@@ -8,14 +8,17 @@ Stunts (one car):
   on its side the car leans over more than SIDE_DEG for at least SIDE_MIN_S
   on its roof the same, and it leaned over more than ROOF_DEG
 
-Collisions: the damage of a car rises, or it loses speed very suddenly (a hit,
-not braking). A car within NEAR_M at that moment makes it a collision between
-two cars, otherwise it is a hit on a wall or barrier. What followed (off the
-track, on its side or roof, stopped) adds to the score.
+Collisions: the contacts the game recorded (v2 replays of CSP 0.3.2+: every contact
+of the local car, and wall contacts of the others), and where none was recorded: the
+damage of a car rises, or it loses speed very suddenly (a hit, not braking). A car
+within NEAR_M at that moment makes it a collision between two cars, otherwise it is
+a hit on a wall or barrier. What followed (off the track, on its side or roof,
+stopped) adds to the score.
 
 Every action has a fixed score, so the best ones can be found quickly.
-Needs the exact replay layout (wheel load, tilt and damage per frame); replays
-read in limited mode give no stunts or collisions.
+Jumps and two wheels need the wheel load per frame (v2 replays hold it only for the
+local car); on its side or roof needs the tilt. Replays read in limited mode give no
+stunts or collisions.
 """
 import math
 from dataclasses import dataclass, field
@@ -43,6 +46,8 @@ AFTER_S = 5.0             # what happens this long after a collision is its cons
 STOP_KMH = 5.0
 STOP_S = 3.0
 TELEPORT_M = 15.0
+PITS_S = 15.0             # after its finish, a car that stops and is teleported within this long went to the pits
+AFTER_FINISH = 0.5        # score factor of an action after the car's finish (cool-down lap)
 
 KIND_JUMP, KIND_TWO, KIND_SIDE, KIND_ROOF = "jump", "two wheels", "on its side", "on its roof"
 STUNT_KINDS = ((KIND_JUMP, "Jumps"), (KIND_TWO, "Two wheels"), (KIND_SIDE, "On its side"),
@@ -94,8 +99,45 @@ def _teleport(pos, a, b):
     return any(math.dist(pos[f], pos[f - 1]) > TELEPORT_M for f in range(max(1, a), min(len(pos), b + 1)))
 
 
-def _has_data(car):
-    return car.has_positions and car.wheels_air is not None and car.speed_kmh is not None
+def _moves(car):
+    return car.has_positions and car.speed_kmh is not None
+
+
+def finish_frames(model):
+    """{car: frame of its finish}: the leader finishes when a car first reaches the highest lap,
+    every other car at its first lap change after that. Cars without laps are left out."""
+    cars = [model.replay.cars[i] for i in model.active if getattr(model.replay.cars[i], "lap_index", None)]
+    if not cars:
+        return {}
+    top = max(max(c.lap_index) for c in cars)
+    if top < 1:
+        return {}
+    lead = min(next(f for f, lap in enumerate(c.lap_index) if lap == top) for c in cars if max(c.lap_index) == top)
+    out = {}
+    for c in cars:
+        li = c.lap_index
+        f = next((f for f in range(max(1, lead), len(li)) if li[f] > li[f - 1]), None)
+        if f is not None:
+            out[c.index] = f
+    return out
+
+
+def _to_pits(car, f, n, dt):
+    """The car stops after frame f and is teleported within PITS_S (sent back to the pits)."""
+    pos, sp = car.positions, car.speed_kmh
+    for g in range(f + 1, min(n, f + int(PITS_S / dt))):
+        if math.dist(pos[g], pos[g - 1]) > TELEPORT_M:
+            return True
+        if g > f + int(2 / dt) and sp[g] > 15:
+            return False
+    return False
+
+
+def _after_finish(actions, finish):
+    for a in actions:
+        if a.cars[0] in finish and a.start > finish[a.cars[0]]:
+            a.flags.append("after the finish")
+            a.score *= AFTER_FINISH
 
 
 # ------------------------------------------------------------------ stunts
@@ -106,9 +148,10 @@ def find_stunts(model):
     out = []
     for i in model.active:
         car = replay.cars[i]
-        if not _has_data(car):
+        if not _moves(car) or car.tilt_deg is None:
             continue
-        air, tilt, speed, pos = car.wheels_air[:n], car.tilt_deg[:n], car.speed_kmh, car.positions
+        tilt, speed, pos = car.tilt_deg[:n], car.speed_kmh, car.positions
+        air = car.wheels_air[:n] if car.wheels_air is not None else b""
         # jumps: all four wheels in the air, upright
         for a, b in _runs([m == ALL_WHEELS for m in air], int(round(JUMP_MIN_S / dt)), gap=1):
             if speed[a] < JUMP_MIN_KMH or max(tilt[a:b + 1]) > 45 or _teleport(pos, a, b + 1):
@@ -158,6 +201,7 @@ def find_stunts(model):
             act.flags.append("back on its wheels" if back else "stayed down")
             act.score = (60 if kind == KIND_ROOF else 40) + min(30.0, 2 * dur) + (10 if back else 0)
             out.append(act)
+    _after_finish(out, finish_frames(model))
     out.sort(key=lambda a: a.start)
     return out
 
@@ -232,23 +276,29 @@ def find_collisions(model, stunts=(), offs=None):
     dt = replay.interval_ms / 1000.0
     n = model.frames
     merge = int(MERGE_S / dt)
+    finish = finish_frames(model)
+    out, covered = _recorded(model, stunts, offs, dt, merge)
     events = []                           # (frame, car)
     for i in model.active:
         car = replay.cars[i]
-        if not _has_data(car) or car.damage is None:
+        if not _moves(car):
             continue
-        frames = sorted(set(_damage_rises(car, n)) | set(_speed_drop_frames(car)))
+        rises = _damage_rises(car, n) if car.damage is not None else []
+        frames = sorted(set(rises) | set(_speed_drop_frames(car)))
         last = None
         for f in frames:
             if last is not None and f - last <= merge:
                 continue
             if _teleport(car.positions, f - 15, f + 15):
                 continue
+            if any(a - merge <= f <= b + merge for a, b in covered.get(i, ())):
+                continue                  # the game recorded this contact
+            if i in finish and f > finish[i] and _to_pits(car, f, n, dt):
+                continue                  # stopped and moved to the pits by the game, not a hit
             events.append((f, i))
             last = f
     events.sort()
     used = set()
-    out = []
     for k, (f, i) in enumerate(events):
         if k in used:
             continue
@@ -265,8 +315,38 @@ def find_collisions(model, stunts=(), offs=None):
                     used.add(m)
         kind = KIND_CARS if len(cars) == 2 else KIND_WALL
         out.append(_collision(model, kind, cars, f, dt, stunts, offs))
+    _after_finish(out, finish)
     out.sort(key=lambda a: a.start)
     return out
+
+
+def _recorded(model, stunts, offs, dt, merge):
+    """Collisions from the contacts the game recorded (replay.contacts), contacts of the same car(s)
+    within `merge` frames as one; and {car: [(first, last frame)]} they cover."""
+    contacts = getattr(model.replay, "contacts", None) or []
+    active = set(model.active)
+    groups = []                            # [cars, first frame, last frame]
+    for c in contacts:
+        cars = [c["car"]] if c["other"] == c["car"] else [c["car"], c["other"]]
+        if not all(i in active for i in cars) or c["start"] >= model.frames:
+            continue
+        for g in reversed(groups):
+            if sorted(g[0]) == sorted(cars) and c["start"] - g[2] <= merge:
+                g[2] = max(g[2], c["end"])
+                break
+        else:
+            groups.append([cars, c["start"], c["end"]])
+    out = []
+    covered = {}
+    for cars, a, b in groups:
+        kind = KIND_CARS if len(cars) == 2 else KIND_WALL
+        act = _collision(model, kind, cars, a, dt, stunts, offs)
+        act.end, act.end_s = b, b * dt
+        act.flags.insert(0, "contact recorded by the game")
+        out.append(act)
+        for i in cars:
+            covered.setdefault(i, []).append((a, b))
+    return out, covered
 
 
 def _collision(model, kind, cars, f, dt, stunts, offs):
@@ -281,7 +361,8 @@ def _collision(model, kind, cars, f, dt, stunts, offs):
         lowest = min(sp[f:min(n, f + 30)])
         loss = max(loss, before - lowest)
         d = replay.cars[i].damage
-        damage += d[min(n - 1, f + 30)] - d[max(0, f - 15)]
+        if d is not None:
+            damage += d[min(n - 1, f + 30)] - d[max(0, f - 15)]
     act = Action(kind, cars, f, f, f * dt, f * dt, f, lap=model.lap_at(cars[0], f),
                  info={"speed_loss_kmh": loss, "damage": damage,
                        "speed_kmh": replay.cars[cars[0]].speed_kmh[max(0, f - 5)]})

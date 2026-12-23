@@ -58,10 +58,14 @@ Every map has the same bar, and every tab remembers its own choices:
 - **Jump**: all four wheels in the air (no load) for 0.2 s or more; shows time in the air, distance through the air, height and a hard landing.
 - **Two wheels**: both wheels of one side in the air for 0.5 s or more while the car leans over at least 15° (in normal corners an inner wheel often lifts a little with the car leaning only 4-9°; that is not counted).
 - **On its side** (leaning 70° or more for 0.5 s) and **on its roof** (over 135°), noting whether the car got back on its wheels.
+- Jumps and two wheels need the wheel load; v2 replays (CSP 0.3.2+) hold it only for the local car, so for the other cars only *on its side* and *on its roof* are found.
+- A stunt or collision after the car's finish (the cool-down lap) is marked *after the finish* and gets half the score.
 - Driver filter, a checkbox per kind, sort by time or score, tick and clip length per stunt (default 3 s / 3 s), *Best moment*, details and a track map.
 
 **Collisions tab**
-- A collision is a rise in a car's damage, or a sudden speed loss of 30 km/h within about 0.27 s (more than braking can do). Another car within 6 m makes it **car vs car** (with the side where the other car was), else **wall / barrier**.
+- In v2 replays (CSP 0.3.2+) the game's own **recorded contacts** come first, marked *contact recorded by the game*: every contact of the local car (also small touches without damage or speed loss) with the other car, and the wall and track contacts of the other cars. Contacts between two online cars are not recorded by the game.
+- Further, a collision is a rise in a car's damage, or a sudden speed loss of 30 km/h within about 0.27 s (more than braking can do). Another car within 6 m makes it **car vs car** (with the side where the other car was), else **wall / barrier**.
+- After its finish, a car that stops and is then teleported within 15 s was sent to the pits by the game: that speed loss is not a collision.
 - Columns: other car at (front/rear/left/right), speed lost, damage, score. The score counts the speed lost, the damage and what followed: off track, on its side or roof, stopped. Without damage on the server only sudden speed losses are found.
 - These collisions are also the *contact* note of overtakes and battles.
 - The same filters, sorting, ticks, clips and map as the Stunts tab.
@@ -105,7 +109,8 @@ Custom Shaders Patch 0.3.2 records replays in a new, much smaller format (versio
 The program reads them for analysis: every tab works (classification, overtakes, battles, stunts, collisions),
 with the same data per car as for older replays: positions, speed, laps (from the lap timer; the full lap
 list is only stored for car 0), pedals, gear, tilt, tyre dirt, and wheel load and damage where the replay
-holds them. The line under the file name says "read with: v2 (CSP 0.3.2+)".
+holds them, and the contacts the game recorded (used on the Collisions tab). The line under the file name
+says "read with: v2 (CSP 0.3.2+)".
 
 - **Cutting** a v2 replay into a new replay (*Save new replay...*) is not supported yet. In the game, the
   replay bar's cut markers and *Save replay* keep one part of a replay.

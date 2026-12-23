@@ -115,6 +115,9 @@ class Replay:
     layout: str
     cars: list
     warnings: list = field(default_factory=list)
+    # contacts recorded by the game (v2 replays only, else None): [{"car", "other", "start", "end"
+    # (frames), "normal", "point"}]; other == car is a contact with the track or a wall
+    contacts: list = None
 
     @property
     def frame_count(self):

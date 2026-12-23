@@ -54,6 +54,29 @@ def run():
     quats = v2._quaternions({"enc": 14, "comps": 4, "q": 8.75e-5, "data": d14}, [0, 30000, 60000])
     good &= check("quaternion with the omitted component switching", abs(quats[2][1] - (1 - 0.1 ** 2) ** 0.5) < 1e-3
                   and abs(quats[0][3] - (1 - 0.1 ** 2) ** 0.5) < 1e-3, str([[round(x, 3) for x in qq] for qq in quats]))
+    # contact records: car 1 (the local car: it has a collision record) touches car 2, which is the
+    # only car near; car 3 touches a wall
+    import acreplay
+    def rec(key, t, body):
+        return key + struct.pack("<QII", t, v2.CONTACT, len(body)) + body
+    k1, k3 = b"\x11" * 8, b"\x33" * 8
+    blob = (rec(k1, 1_030_000, bytes([238, 116, 255, 105, 254, 186, 2, 255, 32])) +
+            rec(k1, 1_060_000, bytes([238, 116, 255, 105, 254, 186, 2, 255, 32])) + rec(k1, 1_120_000, b"") +
+            rec(k3, 1_300_000, bytes([125, 0, 104, 212, 44, 110, 3, 0, 46])) + rec(k3, 1_390_000, b"") +
+            k1 + struct.pack("<QII", 1_030_000, v2.COLLISION, 2) + b"\x01\x1e")
+    records = v2._records(blob)
+    cars = []
+    for i, x in enumerate((0.0, 0.0, 2.5, 300.0)):
+        c = acreplay.Car(i, "m", "d%d" % i, "", "", "", 20, 0, 0, [])
+        c.positions = [(x, 0.0, 0.0)] * 20
+        c.has_positions = i > 0
+        cars.append(c)
+    got = v2._contacts(records, cars, 1_000_000)
+    want = [(1, 2, 1, 4), (3, 3, 10, 13)]
+    good &= check("contact records: car found from the other car's neighbour and from wall contacts",
+                  [(c["car"], c["other"], c["start"], c["end"]) for c in got] == want and
+                  abs(got[0]["normal"][0] - 105 / 127) < 1e-9 and abs(got[0]["point"][0] - 238 / 255) < 1e-9,
+                  str([(c["car"], c["other"], c["start"], c["end"]) for c in got]))
     good &= check("v2 files are recognised", v2.is_v2(struct.pack("<I", 100) + b"\0" * 100 + b"ACRP2" + b"\0" * 10)
                   and not v2.is_v2(struct.pack("<I", 16) + b"\0" * 200))
     return good

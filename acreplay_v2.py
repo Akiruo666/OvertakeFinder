@@ -130,51 +130,53 @@ def _body(fields, ts):
 
 
 # ------------------------------------------------------------------ container
-def _schema(t, start):
-    """Groups of the schema in the trailer, from the 8-byte schema hash at `start`."""
-    p = start + 8
+def _schema(t):
+    """Stream descriptors (groups) of the decoded trailer. The trailer starts with the chunk index
+    (u64, u64, u32 chunk count, u16 entry width, entries), then u32 descriptor count and per
+    descriptor: u32 length (excluding itself), u64 stream id, u16 name length, name, u8 kind
+    (0 car, 2 session), u32 car slot, u8 flag, u32 interval µs, u32, u32 state size, u16 field
+    count, fields (u16 length excluding itself, u16 name length, name, 5 x u8, f32, u32)."""
+    chunks, width = struct.unpack_from("<IH", t, 16)
+    p = 22 + width * chunks
+    count = struct.unpack_from("<I", t, p)[0]
+    p += 4
     groups = []
-    while p + 2 <= len(t):
-        n = struct.unpack_from("<H", t, p)[0]
-        if not 1 <= n <= 40:
-            break
-        name = t[p + 2:p + 2 + n]
-        if not all(32 <= c < 127 for c in name):
-            break
-        q = p + 2 + n
-        kind, car, nf = t[q], t[q + 1], struct.unpack_from("<H", t, q + 18)[0]
+    for _ in range(count):
+        size, sid, n = struct.unpack_from("<IQH", t, p)
+        name = t[p + 14:p + 14 + n].decode("ascii", "replace")
+        q = p + 14 + n
+        kind, car = t[q], struct.unpack_from("<I", t, q + 1)[0]
+        nf = struct.unpack_from("<H", t, q + 18)[0]
         q += 20
         fields = []
         for _ in range(nf):
             rs, nl = struct.unpack_from("<HH", t, q)
             fields.append(t[q + 4:q + 4 + nl].decode("ascii", "replace"))
             q += 2 + rs
-        groups.append({"name": name.decode("ascii"), "kind": kind, "car": car, "fields": fields,
-                       "hash": bytes(t[q + 4:q + 12])})
-        p = q + 12
+        groups.append({"name": name, "kind": kind, "car": car, "fields": fields, "id": sid})
+        p += 4 + size
     return groups
 
 
 def _entries(c, groups):
-    """(group index, entry data) for the entries of an unpacked chunk."""
-    by_hash = {}
-    for i, g in enumerate(groups):
-        by_hash.setdefault(g["hash"], []).append(i)
-    p = 8
+    """(group index, entry data) for the sample blocks of an unpacked chunk, and the data of its
+    event blocks. A chunk is a row of blocks: u64 stream id, u32 block type (0 samples, 1 stream
+    descriptors, 2 events), u32 item count, u64 payload length, payload."""
+    by_id = {g["id"]: i for i, g in enumerate(groups)}
+    p = 0
     out = []
-    while p + 16 <= len(c):
-        n, ln = struct.unpack_from("<II", c, p + 4)
-        end = p + 16 + ln
+    events = []
+    while p + 24 <= len(c):
+        sid, typ, _n, ln = struct.unpack_from("<QIIQ", c, p)
+        end = p + 24 + ln
         if end > len(c):
             break
-        data = c[p + 16:end]
-        h = bytes(c[end:end + 8]) if end + 8 <= len(c) else None
-        out.append((by_hash.get(h, [None])[0] if h else None, data))
-        p = end + 8
-    # the last entry has no trailing hash: it belongs to the group after the previous one
-    if len(out) > 1 and out[-1][0] is None and out[-2][0] is not None:
-        out[-1] = (out[-2][0] + 1, out[-1][1])
-    return out
+        if typ == 0:
+            out.append((by_id.get(sid), c[p + 24:end]))
+        elif typ == 2:
+            events.append(c[p + 24:end])
+        p = end
+    return out, b"".join(events)
 
 
 def _entry(data, fields_wanted):
@@ -220,21 +222,24 @@ class Container:
             raise V2Error("The trailer of the ACRP2 container is missing.")
         cs, us = struct.unpack_from("<II", buf, p + 4)
         trailer = self.unzstd(buf[p + 16:p + 16 + cs], us)
-        start = trailer.find(b"\x05\x00frame")
-        if start < 8:
-            raise V2Error("No schema found in the replay trailer.")
-        self.groups = _schema(trailer, start - 8)
+        self.groups = _schema(trailer)
+        if not self.groups:
+            raise V2Error("No stream descriptors in the replay trailer.")
         self.start_us = self.chunks[0][3]
         self.end_us = self.chunks[-1][4]
 
     def samples(self, progress=None):
-        """{(car, group): (times, {field: field data list per chunk})} collected over all chunks."""
+        """{(car, group): [(times, {field: field data}) per chunk]} collected over all chunks, and
+        the event records [(key, time µs, type, body)] of all chunks."""
         out = {}
+        records = []
         for n, (p, cs, us, _t0, _t1) in enumerate(self.chunks):
             if progress:
                 progress(n / len(self.chunks))
             c = self.unzstd(self.buf[p:p + cs], us)
-            for gi, data in _entries(c, self.groups):
+            entries, events = _entries(c, self.groups)
+            records += _records(events)
+            for gi, data in entries:
                 if gi is None or gi >= len(self.groups):
                     continue
                 g = self.groups[gi]
@@ -242,7 +247,117 @@ class Container:
                     continue
                 ts, fields = _entry(data, g["fields"])
                 out.setdefault((g["car"], g["name"]), []).append((ts, fields))
-        return out
+        return out, records
+
+
+# ------------------------------------------------------------------ events
+CONTACT = 0x4000000c        # record type of a contact; an empty record ends the contact
+COLLISION = 0x20000008      # record type of a collision (only the local car has them)
+IDENTITY = 0x4000000b       # u32 3, then model, skin, driver, nation, team (u16 length + bytes each)
+CONTACT_NEAR_M = 5.0        # the car closest to the other car within this distance is the car itself
+
+
+def _records(d):
+    """Records of an event block: 8-byte key (one per car, a hash), u64 time µs, u32 type, u32 size, body."""
+    out = []
+    p = 0
+    while p + 24 <= len(d):
+        key = bytes(d[p:p + 8])
+        t, typ, size = struct.unpack_from("<QII", d, p + 8)
+        if p + 24 + size > len(d):
+            break
+        out.append((key, t, typ, bytes(d[p + 24:p + 24 + size])))
+        p += 24 + size
+    return out
+
+
+def _identities(records, cars):
+    """{key: car index} from the identity records, where model, skin and driver name one car only."""
+    slots = {}
+    for c in cars:
+        slots.setdefault((c.model, c.skin, c.driver), []).append(c.index)
+    out = {}
+    for key, _t, typ, body in records:
+        if typ != IDENTITY or len(body) < 14:
+            continue
+        p, vals = 4, []
+        try:
+            for _ in range(5):
+                n = struct.unpack_from("<H", body, p)[0]
+                vals.append(body[p + 2:p + 2 + n].decode("utf-8", "replace"))
+                p += 2 + n
+        except struct.error:
+            continue
+        match = slots.get((vals[0], vals[1], vals[2]), [])
+        if len(match) == 1:
+            out[key] = match[0]
+    return out
+
+
+def _contacts(records, cars, start_us):
+    """Contacts as CSP recorded them: [{"car", "other", "start", "end" (frames), "normal", "point"}];
+    other == car is a contact with the track or a wall. A contact record (9 bytes) holds the point
+    on the car (3 x u8 / 255, 0..1 over the car's box), the normal (3 x i8 / 127) and the other car.
+    It does not say whose it is: its key is the car's entity id. The identity records of the same key
+    name the car (model, skin, driver). Where they do not (missing or ambiguous), the car is found from
+    the records: for a wall the other car is the car itself; for a car contact it is the car closest to
+    the other car at that moment. Every record votes, the car with most votes wins; on a tie the
+    car reading wins for a key that also has collision records (the local car, whose contacts with
+    other cars are recorded), else the wall reading."""
+    frames = len(cars[0].positions) if cars else 0
+    def frame(t):
+        return max(0, min(frames - 1, int(round((t - start_us) / (FRAME_MS * 1000)))))
+    colliding = {r[0] for r in records if r[2] == COLLISION}
+    known = _identities(records, cars)
+    episodes = {}                                   # key -> [[(frame, other, normal, point)], end frame]
+    for key, t, typ, body in sorted((r for r in records if r[2] == CONTACT), key=lambda r: r[1]):
+        eps = episodes.setdefault(key, [])
+        if len(body) < 7:                           # end of a contact
+            if eps and eps[-1][1] is None:
+                eps[-1][1] = frame(t)
+            continue
+        point = tuple(b / 255.0 for b in body[0:3])
+        normal = tuple((b - 256 if b > 127 else b) / 127.0 for b in body[3:6])
+        sample = (frame(t), body[6], normal, point)
+        if eps and eps[-1][1] is None:
+            eps[-1][0].append(sample)
+        else:
+            eps.append([[sample], None])
+    out = []
+    for key, eps in episodes.items():
+        votes = {}
+        for samples, _end in eps:
+            for f, other, _n, _p in samples:
+                cands = {other}
+                if other < len(cars) and cars[other].has_positions:
+                    po = cars[other].positions[f]
+                    near = min(((math.dist(c.positions[f], po), c.index) for c in cars
+                                if c.has_positions and c.index != other), default=None)
+                    if near and near[0] <= CONTACT_NEAR_M:
+                        cands.add(near[1])
+                for c in cands:
+                    votes[c] = votes.get(c, 0) + 1
+        if not eps:                                 # only an end record (a baseline record)
+            continue
+        if key in known:
+            votes = {known[key]: 1}
+        if not votes:
+            continue
+        first_other = eps[0][0][0][1]
+        wall_first = key not in colliding
+        car = max(votes, key=lambda c: (votes[c], (c == first_other) == wall_first))
+        if car >= len(cars):
+            continue
+        for samples, end in eps:
+            others = [o for _f, o, _n, _p in samples]
+            other = max(set(others), key=others.count)
+            if other >= len(cars):
+                continue
+            out.append({"car": car, "other": other, "start": samples[0][0],
+                        "end": end if end is not None else samples[-1][0],
+                        "normal": samples[0][2], "point": samples[0][3]})
+    out.sort(key=lambda c: (c["start"], c["car"]))
+    return out
 
 
 def _body_columns(fields, ts):
@@ -319,7 +434,7 @@ def load(buf, path=""):
         heads.append((model, driver, nation, team, skin, wings))
 
     box = Container(buf)
-    found = box.samples()
+    found, records = box.samples()
     start = box.start_us
     frames = int((box.end_us - start) / (FRAME_MS * 1000)) + 1
     grid = [start + k * FRAME_MS * 1000 for k in range(frames)]
@@ -347,6 +462,7 @@ def load(buf, path=""):
     if not any(c.has_positions for c in cars):
         raise V2Error("No car in this replay has any position data.")
     replay = acreplay.Replay(path, version, "v2 (CSP 0.3.2+)", FRAME_MS, weather, track, layout, cars)
+    replay.contacts = _contacts(records, cars, start)
     replay.warnings.append("New replay format of CSP 0.3.2 (v2): read for analysis; it cannot be cut into a "
                            "new replay yet.")
     return replay
