@@ -14,7 +14,7 @@ reference to compare against once this decoder works.
 
 Status: **read by the program** (`acreplay_v2.py`, used by `acreplay.load()` for version 100 files):
 positions, velocities, orientation, inputs and the slow data decode exactly (checked against CSP's own
-values) and are sampled on a 30 ms grid. The events in the trailer are still open.
+values) and are sampled on a 30 ms grid. The contact records in the event blocks are read too.
 
 ## 1. File layout
 
@@ -83,7 +83,8 @@ Fields of interest:
 ## 3. Chunk data
 
 An unpacked chunk: the 8-byte schema hash, then one **entry per group** in schema order (a group
-without data in that chunk is left out; the last entry has no trailing hash):
+without data in that chunk is left out; the last group entry has no hash of its own: it is followed by
+`02 00 00 00 00 00 00 00` and the event block, or by nothing), then the **event block** (section 3b):
 
 - u32 0, u32 number of samples, u32 data length, u32 0;
 - data: u32 number of samples, u16 number of fields, u16 time list kind, u32 time list length,
@@ -141,6 +142,37 @@ it as a `teleport` event with that distance. The samples after it decode normall
 - Orientation: the heading from `quat` follows the direction of travel within a few degrees.
 - Laps: the lap timer resets 19–22 times per car, which fits the race.
 
+## 3b. Event block
+
+The last entry of a chunk: u32 2, u32 number of records, u32 length, u32 0, then the records:
+
+| bytes | meaning |
+|---|---|
+| 8 | key: a hash per car (0 for session events); how it is made is not known |
+| u64 | time (µs, the same clock as the samples) |
+| u32 | record type |
+| u32 | size of the body |
+| body | |
+
+**Contacts** (type `0x4000000c`, 9 bytes; an empty body ends the contact):
+- 3 × u8: the point on the car, value / 255 (0..1 over the car's box);
+- 3 × i8: the normal, value / 127;
+- u8: the other car; the car's own index = a contact with a wall or the track;
+- 2 bytes not known (`ff 20`, `00 2e`, ...).
+
+Checked: all 11 contacts CSP lists (`replaydump_….txt`) with the same times, points, normals and
+other cars, e.g. car 0 with car 16 at 410.31–410.49 s.
+
+The record does not hold its own car. The program finds it per key: for a wall contact the other car is
+the car itself; for a car contact it is the car closest to the other car (within 5 m). Every record votes.
+On a tie, a key that also has collision records (type `0x20000008`, 34 or 64 bytes, only the local car)
+is read as a car contact, else as a wall contact. In the example: car 0 (contacts with cars 12, 21 and 16;
+only the local car's contacts with other cars are recorded) and cars 3 and 17 (walls).
+
+Other record types seen: `0x20000008` collisions of car 0 (with the contact count; not decoded further),
+`0x4000000e` session events (key 0), `0x2000000x` per-car state records (403 of type `0x20000002`; not
+decoded), `0x20000803` with driver name and car (connects).
+
 ## 4. Laps
 
 How the program counts laps from the chunks (checked against CSP's lap list):
@@ -164,8 +196,9 @@ What CSP reads from this replay (`replaydump_….txt`), useful to check the trai
 
 ## 6. Open points
 
-1. **The rest of the trailer**: probably the events above; not decoded yet. Not needed to read
-   positions, laps (from the lap timer) and inputs.
+1. **The rest of the trailer and the other event records**: not decoded yet (the events above are
+   in the chunks' event blocks, section 3b; contacts are read). The trailer's table after the schema is
+   a sorted list of 8-byte hashes (groups and the per-car keys) without the names they come from.
 2. **Writing (cutting) v2 replays**: not supported; a separate, harder question.
 3. Replay time 0 is 27 ms after the start time of the first chunk header in the example; the program uses
    the chunk start (the difference is below one frame).
