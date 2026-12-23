@@ -83,6 +83,33 @@ def run():
     st = actions.find_stunts(_Model([c]))
     good &= check("on its roof found (and no jump)", [a.kind for a in st] == [actions.KIND_ROOF],
                   ", ".join(a.kind for a in st))
+    # without wheel load (online car in a v2 replay): free fall for 0.3 s with two wheels hanging
+    # is an estimated jump; a dip with the suspension compressed is not
+    c = _Car(0)
+    c.wheels_air = None
+    c.vertical_ms = [0.0] * N
+    c.wheels_hanging = bytearray(N)
+    for f in range(100, 111):
+        c.vertical_ms[f] = -9.8 * (f - 100) * DT
+        c.wheels_hanging[f] = 0b0011           # both front wheels hang
+    for f in range(111, 115):
+        c.vertical_ms[f] = -3.0 + (f - 110)
+    for f in range(200, 211):
+        c.vertical_ms[f] = -9.8 * (f - 200) * DT
+    st = actions.find_stunts(_Model([c]))
+    jumps = [a for a in st if a.kind == actions.KIND_JUMP]
+    good &= check("estimated jump from free fall and hanging wheels",
+                  len(jumps) == 1 and jumps[0].start == 100 and any("estimated" in x for x in jumps[0].flags),
+                  ", ".join("%s at %d" % (a.kind, a.start) for a in jumps))
+    # without wheel load: both right wheels hanging for 0.75 s, leaning 20 degrees
+    for f in range(300, 325):
+        c.wheels_hanging[f] = actions.RIGHT_WHEELS
+        c.tilt_deg[f] = 20
+    st = actions.find_stunts(_Model([c]))
+    two = [a for a in st if a.kind == actions.KIND_TWO]
+    good &= check("estimated two wheels from hanging wheels of one side",
+                  [a.info["side"] for a in two] == ["right"] and any("estimated" in x for x in two[0].flags),
+                  ", ".join(a.kind for a in st))
     # collisions: two cars side by side, both get damage -> one car vs car collision
     a, b = _Car(0), _Car(1)
     b.positions = [(p[0], p[1], 2.5) for p in a.positions]

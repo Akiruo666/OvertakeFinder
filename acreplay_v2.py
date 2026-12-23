@@ -20,7 +20,8 @@ WHEEL_AIR_N = 10.0          # a wheel with less load than this does not touch th
 LAP_RESET_MS = 5000         # the lap timer dropping by more than this ...
 LAP_START_MS = 10000        # ... to below this: a new lap
 HOLD_GAP_US = 2_000_000     # samples further apart than this are not interpolated (car away)
-GROUPS = ("body", "rot", "inputs", "slow", "dyn:load")
+GROUPS = ("body", "rot", "inputs", "slow", "dyn:load", "wheel_pos:0", "wheel_pos:1", "wheel_pos:2", "wheel_pos:3")
+DROOP_M = 0.012             # suspension within this of its lowest point in the replay: fully extended
 
 
 class V2Error(Exception):
@@ -453,6 +454,8 @@ def load(buf, path=""):
         x, y, z, vx, vy, vz = _resample(cols, idx)
         car.positions = list(zip(x, y, z))
         car.speed_kmh = [3.6 * math.sqrt(a * a + b * b + c * c) for a, b, c in zip(vx, vy, vz)]
+        car.vertical_ms = vy
+        _hanging(car, [found.get((index, "wheel_pos:%d" % w)) for w in range(4)], grid, frames)
         _inputs(car, found.get((index, "inputs")), grid, frames)
         _slow(car, found.get((index, "slow")), grid, frames)
         _rot(car, found.get((index, "rot")), grid, frames)
@@ -584,6 +587,21 @@ def _rot(car, parts, grid, frames):
         return
     uy = _resample(cols, _grid_index(ts, grid))[0]
     car.tilt_deg = bytes(int(round(math.degrees(math.acos(max(-1.0, min(1.0, u)))))) for u in uy)
+
+
+def _hanging(car, wheels, grid, frames):
+    """wheels_hanging: per frame bit w set (w = 0 front left, 1 front right, 2 rear left, 3 rear
+    right) when that wheel's suspension (sus_pos y, car space) is within DROOP_M of the lowest value this car reaches in the replay: fully extended, as in the
+    air. The wheel load is not recorded for online cars, so this and the vertical speed are what
+    is left to see a jump."""
+    cols = []
+    for parts in wheels:
+        c = _field_columns(parts, "sus_pos", grid, scale=True)
+        if not c or len(c) < 2:
+            return
+        cols.append(c[1])
+    droop = min(min(c) for c in cols) + DROOP_M
+    car.wheels_hanging = bytes(sum(1 << w for w, c in enumerate(cols) if c[k] <= droop) for k in range(frames))
 
 
 def _load(car, parts, grid, frames):
