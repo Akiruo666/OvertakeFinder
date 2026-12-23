@@ -28,6 +28,9 @@ import surface
 
 JUMP_MIN_S = 0.2
 JUMP_MIN_KMH = 20.0
+FALL_MS2 = 7.0            # without wheel load (online cars in v2 replays): falling at least this ...
+FALL_WHEELS = 2           # ... while at least this many wheels hang fully extended is a jump
+ESTIMATED = 0.5           # score factor of such an estimated jump
 TWO_WHEELS_MIN_S = 0.5
 TWO_WHEELS_MIN_KMH = 10.0
 TWO_WHEELS_MIN_DEG = 15
@@ -99,6 +102,28 @@ def _teleport(pos, a, b):
     return any(math.dist(pos[f], pos[f - 1]) > TELEPORT_M for f in range(max(1, a), min(len(pos), b + 1)))
 
 
+def _falls(car, n, dt):
+    """[(first, last frame)] where the car falls freely (its vertical speed drops by at least
+    FALL_MS2 per second, on average from the first frame) for at least JUMP_MIN_S while at least
+    FALL_WHEELS wheels hang fully extended: an estimated jump, for cars without wheel load."""
+    vy, hang = getattr(car, "vertical_ms", None), getattr(car, "wheels_hanging", None)
+    if vy is None or hang is None:
+        return []
+    need = int(round(JUMP_MIN_S / dt))
+    out = []
+    a = 1
+    while a < n - 1:
+        b = a
+        while b + 1 < n and vy[b + 1] - vy[a] <= -FALL_MS2 * (b + 1 - a) * dt:
+            b += 1
+        if b - a >= need and max(hang[a:b + 1]) >= FALL_WHEELS:
+            out.append((a, b))
+            a = b + 1
+        else:
+            a += 1
+    return out
+
+
 def _moves(car):
     return car.has_positions and car.speed_kmh is not None
 
@@ -152,8 +177,12 @@ def find_stunts(model):
             continue
         tilt, speed, pos = car.tilt_deg[:n], car.speed_kmh, car.positions
         air = car.wheels_air[:n] if car.wheels_air is not None else b""
-        # jumps: all four wheels in the air, upright
-        for a, b in _runs([m == ALL_WHEELS for m in air], int(round(JUMP_MIN_S / dt)), gap=1):
+        # jumps: all four wheels in the air, upright; without wheel load estimated from free fall
+        if car.wheels_air is not None:
+            jumps, estimated = _runs([m == ALL_WHEELS for m in air], int(round(JUMP_MIN_S / dt)), gap=1), False
+        else:
+            jumps, estimated = _falls(car, n, dt), True
+        for a, b in jumps:
             if speed[a] < JUMP_MIN_KMH or max(tilt[a:b + 1]) > 45 or _teleport(pos, a, b + 1):
                 continue
             ya, yb = pos[max(0, a - 1)][1], pos[min(n - 1, b + 1)][1]
@@ -170,6 +199,9 @@ def find_stunts(model):
             if vy < -6:
                 act.flags.append("hard landing")
             act.score = 20 * air_s + 0.5 * dist + 5 * act.info["height_m"]
+            if estimated:
+                act.flags.append("estimated (no wheel load in the replay)")
+                act.score *= ESTIMATED
             out.append(act)
         # two wheels: both wheels of one side in the air, the others on the ground
         for mask, side in ((LEFT_WHEELS, "left"), (RIGHT_WHEELS, "right")):

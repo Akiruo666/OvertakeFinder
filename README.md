@@ -58,7 +58,7 @@ Every map has the same bar, and every tab remembers its own choices:
 - **Jump**: all four wheels in the air (no load) for 0.2 s or more; shows time in the air, distance through the air, height and a hard landing.
 - **Two wheels**: both wheels of one side in the air for 0.5 s or more while the car leans over at least 15° (in normal corners an inner wheel often lifts a little with the car leaning only 4-9°; that is not counted).
 - **On its side** (leaning 70° or more for 0.5 s) and **on its roof** (over 135°), noting whether the car got back on its wheels.
-- Jumps and two wheels need the wheel load; v2 replays (CSP 0.3.2+) hold it only for the local car, so for the other cars only *on its side* and *on its roof* are found.
+- Jumps and two wheels need the wheel load; v2 replays (CSP 0.3.2+) hold it only for the local car. For the other cars a jump is **estimated**: the car falls freely (its vertical speed drops by at least 7 m/s² for 0.2 s or more) while at least two wheels hang fully extended. This finds the jumps the game marks on its replay bar, but also most small hops over crests (they look the same in the recorded data), so these jumps are marked *estimated* and get half the score. *Two wheels* is not found for those cars.
 - A stunt or collision after the car's finish (the cool-down lap) is marked *after the finish* and gets half the score.
 - Driver filter, a checkbox per kind, sort by time or score, tick and clip length per stunt (default 3 s / 3 s), *Best moment*, details and a track map.
 

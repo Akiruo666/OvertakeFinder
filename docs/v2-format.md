@@ -83,6 +83,7 @@ Fields of interest:
 | slow | dirt | 4 | – | 3 | tyre dirt |
 | slow | damage255 | 5 | – | 3 | damage 0–255 (0 in the example: damage off on that server) |
 | dyn:load | load | 4 | 125 N | 5 | wheel load (not recorded for online cars in the example) |
+| wheel_pos:0..3 | sus_pos | 3 | 0.0005 m | 5 | wheel hub position in car space (y: suspension; the program uses it to see a wheel hang fully extended) |
 
 ## 3. Chunk data
 
