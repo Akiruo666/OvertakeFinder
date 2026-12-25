@@ -116,8 +116,9 @@ says "read with: v2 (CSP 0.3.2+)".
   replay bar's cut markers and *Save replay* keep one part of a replay.
 - Running from source needs the **zstandard** package (`pip install zstandard`), or Python 3.14+. The exe
   includes it.
-- The format is described in [docs/v2-format.md](docs/v2-format.md); the decoding was checked against what
-  CSP itself reads (positions within about 1 mm, 1 cm for car 0; speed exact).
+- The format is described by CSP at https://docs.acstuff.club/general/replay-format/; the reader follows it
+  (every stored value equal to that page's example reader). What the program uses is in
+  [docs/v2-format.md](docs/v2-format.md).
 
 ## Cars without position data
 
