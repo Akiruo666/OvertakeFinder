@@ -1,6 +1,7 @@
 # Research: v2 replays (CSP 0.3.2)
 
-Scripts used to work out the new replay format. See [docs/v2-format.md](../../docs/v2-format.md) for what they found.
+Scripts used to work out the new replay format before CSP published it (https://docs.acstuff.club/general/replay-format/).
+The program's reader now follows that page; these notes are kept for history only (some details here were guesses).
 They are not part of the program and not part of the exe.
 
 ```bash
